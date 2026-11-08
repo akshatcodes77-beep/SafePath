@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SafePath | Live journey</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="track-body">
+    <header class="navbar">
+        <a href="/" class="logo"><span class="logo-icon">S</span>SafePath</a>
+        <span id="track-chip" class="badge">Loading…</span>
+    </header>
+
+    <main class="track-main">
+        <div id="track-banner" class="track-banner" hidden></div>
+        <div class="track-info">
+            <h2 id="track-title">Live journey</h2>
+            <p id="track-sub" class="muted small"></p>
+        </div>
+        <div id="map" class="track-map"></div>
+        <p class="muted small track-foot">
+            This page shows a journey someone chose to share with you. Updates stop when they arrive.
+            If you are worried, call them, then call 112.
+        </p>
+    </main>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+    (function () {
+        'use strict';
+        var id = new URLSearchParams(location.search).get('id') || '';
+        var chip = document.getElementById('track-chip');
+        var banner = document.getElementById('track-banner');
+        var title = document.getElementById('track-title');
+        var sub = document.getElementById('track-sub');
+
+        if (!/^[a-f0-9]{12}$/.test(id)) {
+            chip.textContent = 'Invalid link';
+            title.textContent = 'This link is not valid.';
+            return;
+        }
+
+        // The status text must still work if the map library fails to load.
+        var hasMap = !!window.L;
+        var map = null;
+        if (hasMap) {
+            map = L.map('map').setView([20.5937, 78.9629], 5);
+            var base = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19, className: 'osm-dark',
+                attribution: '&copy; OpenStreetMap contributors'
+            }).addTo(map);
+            var tileErrors = 0;
+            base.on('tileerror', function () {
+                if (++tileErrors === 6) {
+                    map.removeLayer(base);
+                    L.tileLayer('https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png', {
+                        maxZoom: 19, subdomains: 'abc', className: 'osm-dark',
+                        attribution: '&copy; OpenStreetMap contributors'
+                    }).addTo(map);
+                }
+            });
+            setTimeout(function () { map.invalidateSize(); }, 300);
+        } else {
+            document.getElementById('map').textContent = 'Map unavailable. Status updates below still work.';
+        }
+
+        var routeLine = null, trail = null, marker = null, sosMarker = null, fitted = false;
+
+        function ago(ms) {
+            var s = Math.max(0, Math.round(ms / 1000));
+            if (s < 60) return s + 's ago';
+            if (s < 3600) return Math.round(s / 60) + ' min ago';
+            return Math.round(s / 3600) + ' h ago';
+        }
+
+        async function tick() {
+            var data;
+            try {
+                var res = await fetch('/api/trips/' + id, { cache: 'no-store' });
+                if (res.status === 404) {
+                    chip.textContent = 'Expired';
+                    title.textContent = 'This journey is no longer available.';
+                    sub.textContent = '';
+                    return 'stop';
+                }
+                data = await res.json();
+            } catch (e) {
+                chip.textContent = 'Reconnecting…';
+                return;
+            }
+
+            title.textContent = (data.from || 'Start') + ' → ' + (data.to || 'Destination');
+            var offset = data.serverTime - Date.now();
+            var last = data.positions.length ? data.positions[data.positions.length - 1] : null;
+
+            if (hasMap && data.route && data.route.length && !routeLine) {
+                routeLine = L.polyline(data.route, { color: '#8ce0ae', weight: 5, opacity: 0.6, dashArray: '2 8' }).addTo(map);
+            }
+            if (hasMap && data.positions.length) {
+                var pts = data.positions.map(function (p) { return [p.lat, p.lng]; });
+                if (!trail) trail = L.polyline(pts, { color: '#3b82f6', weight: 4 }).addTo(map);
+                else trail.setLatLngs(pts);
+                var ll = pts[pts.length - 1];
+                if (!marker) marker = L.circleMarker(ll, { radius: 9, color: '#fff', weight: 3, fillColor: '#3b82f6', fillOpacity: 1 }).addTo(map);
+                else marker.setLatLng(ll);
+                if (!fitted) { map.setView(ll, 15); fitted = true; }
+            } else if (hasMap && routeLine && !fitted) {
+                map.fitBounds(routeLine.getBounds(), { padding: [30, 30] }); fitted = true;
+            }
+
+            var stale = last && data.status === 'active' && (Date.now() + offset - last.t) > 120000;
+            banner.hidden = true;
+            banner.className = 'track-banner';
+
+            if (data.status === 'sos') {
+                chip.textContent = 'SOS';
+                banner.hidden = false;
+                banner.className = 'track-banner danger';
+                banner.textContent = 'SOS sent ' + ago(Date.now() + offset - data.sos.t) +
+                    '. Call them now. If you cannot reach them, call 112.';
+                if (hasMap && data.sos.lat !== null && !sosMarker) {
+                    sosMarker = L.circleMarker([data.sos.lat, data.sos.lng], { radius: 12, color: '#fff', weight: 3, fillColor: '#ef4444', fillOpacity: 1 })
+                        .addTo(map).bindTooltip('SOS location');
+                }
+            } else if (data.status === 'ended') {
+                chip.textContent = 'Arrived';
+                banner.hidden = false;
+                banner.textContent = 'This journey has ended. They marked themselves as arrived.';
+            } else if (stale) {
+                chip.textContent = 'No recent updates';
+                banner.hidden = false;
+                banner.className = 'track-banner warn';
+                banner.textContent = 'No location update for over 2 minutes. They may be out of signal. Consider calling them.';
+            } else {
+                chip.textContent = 'Live';
+            }
+
+            sub.textContent = last
+                ? 'Last update ' + ago(Date.now() + offset - last.t)
+                : 'Waiting for the first location update…';
+            return data.status === 'ended' ? 'slow' : undefined;
+        }
+
+        (async function loop() {
+            var r = await tick();
+            if (r === 'stop') return;
+            setTimeout(loop, r === 'slow' ? 15000 : 3000);
+        })();
+    })();
+    </script>
+</body>
+</html>

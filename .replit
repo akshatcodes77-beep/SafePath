@@ -1,5 +1,14 @@
-[nix]
-channel = "stable-25_05"
+run = "npm start"
+entrypoint = "server.js"
+modules = ["nodejs-20"]
 
-[agent]
-expertMode = true
+[nix]
+channel = "stable-24_05"
+
+[[ports]]
+localPort = 3000
+externalPort = 80
+
+[deployment]
+run = ["sh", "-c", "npm start"]
+deploymentTarget = "cloudrun"

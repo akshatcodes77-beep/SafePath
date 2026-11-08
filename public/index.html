@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SafePath | Travel with Confidence</title>
+    <meta name="description" content="Make informed travel decisions with SafePath.">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+    <header class="navbar">
+        <a href="#home" class="logo">
+            <span class="logo-icon">S</span>
+            SafePath
+        </a>
+
+        <nav>
+            <a href="#home">Home</a>
+            <a href="#features">Features</a>
+            <a href="#journey">Plan a Journey</a>
+        </nav>
+
+        <button class="nav-button" onclick="showDemo()">
+            Get Started
+        </button>
+    </header>
+
+    <main>
+        <section class="hero" id="home">
+            <div class="hero-content">
+                <span class="eyebrow">YOUR JOURNEY. YOUR CONFIDENCE.</span>
+
+                <h1>
+                    Travel smarter.<br>
+                    Feel <span>safer.</span>
+                </h1>
+
+                <p>
+                    More than navigation. Compare routes by safety, share your
+                    live trip with people you trust, and get help in one tap.
+                </p>
+
+                <div class="hero-actions">
+                    <a href="#journey" class="primary-button">
+                        Plan your journey →
+                    </a>
+                    <a href="#features" class="secondary-button">
+                        Explore features
+                    </a>
+                </div>
+
+                <div class="trust-note">
+                    Designed with privacy and transparency in mind.
+                </div>
+            </div>
+
+            <div class="hero-visual">
+                <div class="visual-card">
+                    <div class="visual-top">
+                        <span>SAFEPATH INSIGHTS</span>
+                        <span class="live-dot">● LIVE</span>
+                    </div>
+
+                    <div class="route-visual">
+                        <div class="route-point"></div>
+                        <div class="route-line"></div>
+                        <div class="route-point destination"></div>
+                    </div>
+
+                    <div class="visual-details">
+                        <div>
+                            <small>YOUR JOURNEY</small>
+                            <h3>Plan with confidence</h3>
+                        </div>
+                        <div class="visual-icon">↗</div>
+                    </div>
+
+                    <div class="visual-footer">
+                        <span>Safety-scored routes</span>
+                        <span>Try it below</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="features" id="features">
+            <div class="section-heading">
+                <span class="eyebrow">WHAT MAKES US DIFFERENT</span>
+                <h2>Every journey deserves <span>attention.</span></h2>
+                <p>Tools designed to help you make better-informed travel decisions.</p>
+            </div>
+
+            <div class="feature-grid">
+                <article class="feature-card">
+                    <div class="feature-icon">⌖</div>
+                    <h3>Route insights</h3>
+                    <p>Compare route alternatives with a transparent safety score and AI-written advice.</p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon">◷</div>
+                    <h3>Journey monitoring</h3>
+                    <p>Share a live trip link, with automatic alerts if you leave your route.</p>
+                </article>
+
+                <article class="feature-card">
+                    <div class="feature-icon">✳</div>
+                    <h3>Trusted support</h3>
+                    <p>One-tap SOS to your trusted contacts, with your live location attached.</p>
+                </article>
+            </div>
+        </section>
+
+        <section class="planner" id="journey">
+            <div class="section-heading">
+                <span class="eyebrow">LET'S GET STARTED</span>
+                <h2>Plan your next <span>journey.</span></h2>
+                <p>Search any place in India, or tap 📌 to pick a point on the map. SafePath compares the routes.</p>
+            </div>
+
+            <div class="planner-grid">
+                <div class="side-panel">
+                    <form id="journey-form" class="journey-form" autocomplete="off">
+                        <div class="form-group">
+                            <label for="start">Starting point</label>
+                            <div class="input-row">
+                                <input id="start" type="text" placeholder="e.g. College campus" required>
+                                <button type="button" id="use-location" class="icon-button" title="Use my current location" aria-label="Use my current location">⌖</button>
+                                <button type="button" id="pin-start" class="icon-button" title="Choose on the map" aria-label="Choose starting point on the map">📌</button>
+                            </div>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="destination">Destination</label>
+                            <div class="input-row">
+                                <input id="destination" type="text" placeholder="e.g. Railway station" required>
+                                <button type="button" id="pin-end" class="icon-button" title="Choose on the map" aria-label="Choose destination on the map">📌</button>
+                            </div>
+                        </div>
+
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="mode">Travelling by</label>
+                                <select id="mode">
+                                    <option value="walk">Walking</option>
+                                    <option value="drive">Auto / cab</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="travel-time">Travel time</label>
+                                <input id="travel-time" type="time" required>
+                            </div>
+                        </div>
+
+                        <button type="submit" id="find-btn" class="primary-button">Find safer routes →</button>
+                        <button type="button" id="sample-btn" class="link-button">Try a sample journey (Pune)</button>
+                    </form>
+
+                    <div id="status" class="status" hidden role="status"></div>
+                    <div id="routes" class="route-list"></div>
+                    <a id="gmaps-link" class="small-button gmaps" href="#" target="_blank" rel="noopener" hidden>Open this route in Google Maps</a>
+
+                    <div id="help-card" class="panel-card" hidden>
+                        <div class="insight-head">
+                            <strong>Help points along this route</strong>
+                            <span class="badge">OpenStreetMap</span>
+                        </div>
+                        <p id="help-summary" class="small muted"></p>
+                        <ul id="help-list" class="help-list"></ul>
+                    </div>
+
+                    <div id="insight" class="insight" hidden>
+                        <div class="insight-head">
+                            <strong>Advice for this journey</strong>
+                            <span id="insight-badge" class="badge"></span>
+                        </div>
+                        <p id="insight-text"></p>
+                    </div>
+
+                    <div id="trip-panel" class="panel-card" hidden>
+                        <div class="insight-head">
+                            <strong>Live journey</strong>
+                            <span id="trip-badge" class="badge">Not started</span>
+                        </div>
+                        <p id="trip-info" class="muted small">Start the journey to share a live link with trusted contacts.</p>
+                        <div class="button-stack">
+                            <button type="button" id="trip-start" class="primary-button">Start journey</button>
+                            <div id="trip-active" hidden>
+                                <div class="share-row">
+                                    <input id="share-link" type="text" readonly aria-label="Live trip link">
+                                    <button type="button" id="copy-link" class="small-button">Copy</button>
+                                </div>
+                                <div class="button-row">
+                                    <button type="button" id="share-btn" class="small-button">Share link</button>
+                                    <button type="button" id="arrived-btn" class="small-button">I've arrived</button>
+                                </div>
+                            </div>
+                        </div>
+                        <details class="demo-tools">
+                            <summary>Demo tools</summary>
+                            <p class="muted small">Test the live trip without walking. Open the share link in another tab to watch it update.</p>
+                            <div class="button-row">
+                                <button type="button" id="sim-walk" class="small-button">Simulate walk</button>
+                                <button type="button" id="sim-deviate" class="small-button">Simulate off-route</button>
+                                <button type="button" id="sim-stop" class="small-button">Stop simulation</button>
+                            </div>
+                        </details>
+                    </div>
+
+                    <div class="panel-card" id="contacts-card">
+                        <div class="insight-head">
+                            <strong>Trusted contacts</strong>
+                            <span class="badge">Stored on this device</span>
+                        </div>
+                        <ul id="contact-list" class="contact-list"></ul>
+                        <form id="contact-form" class="contact-form" autocomplete="off">
+                            <input id="contact-name" type="text" placeholder="Name" maxlength="40" required>
+                            <input id="contact-phone" type="tel" placeholder="Phone (with country code)" maxlength="20" required>
+                            <button type="submit" class="small-button">Add</button>
+                        </form>
+                    </div>
+
+                    <details class="panel-card how-it-works">
+                        <summary>How the safety score works</summary>
+                        <p class="small muted">Each route gets a 0-100 score from signals available today. It is an indicator, never a guarantee.</p>
+                        <ul class="small muted">
+                            <li><strong>Visibility:</strong> daylight at your travel time, boosted on main roads which are usually lit.</li>
+                            <li><strong>Activity:</strong> how busy streets typically are at that hour, higher on main roads.</li>
+                            <li><strong>Exposure:</strong> routes much longer than the fastest option lose points.</li>
+                            <li><strong>Help nearby:</strong> police stations, hospitals, pharmacies, fuel stations and shops within 250 m of the route add points.</li>
+                            <li><strong>Community reports:</strong> reports within 120 m of the route reduce the score; older reports count less.</li>
+                        </ul>
+                        <p class="small muted">Next versions replace these rules with a trained model using street-level imagery and verified incident data.</p>
+                    </details>
+                </div>
+
+                <div class="map-wrap">
+                    <div id="map" aria-label="Map"></div>
+                    <div class="map-toolbar">
+                        <button type="button" id="report-btn" class="small-button">+ Report a spot</button>
+                    </div>
+                    <div id="report-box" class="report-box" hidden>
+                        <p class="small"><strong>Tap the map</strong> where you want to report.</p>
+                        <p id="report-pos" class="small muted">No spot selected yet.</p>
+                        <select id="report-category" aria-label="Report type">
+                            <option value="poorly_lit">Poorly lit</option>
+                            <option value="isolated">Isolated / empty</option>
+                            <option value="suspicious">Suspicious activity</option>
+                            <option value="harassment">Harassment</option>
+                            <option value="safe_spot">Feels safe (busy / shop / police)</option>
+                            <option value="other">Other</option>
+                        </select>
+                        <input id="report-note" type="text" maxlength="140" placeholder="Optional note (no names please)">
+                        <div class="button-row">
+                            <button type="button" id="report-submit" class="small-button">Submit</button>
+                            <button type="button" id="report-cancel" class="small-button ghost">Cancel</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer>
+        <a href="#home" class="logo">
+            <span class="logo-icon">S</span>
+            SafePath
+        </a>
+        <p>Travel with confidence. Make informed decisions.</p>
+        <small>Prototype version · Safety information is indicative, not a guarantee. In danger, call 112.</small>
+    </footer>
+
+    <button type="button" id="sos-fab" class="sos-fab" aria-label="Send SOS">SOS</button>
+
+    <div id="deviation-alert" class="deviation-alert" hidden role="alertdialog" aria-live="assertive">
+        <p><strong>You've left your planned route.</strong> Are you OK?</p>
+        <p class="small">Sending an SOS automatically in <span id="deviation-count">30</span>s.</p>
+        <div class="button-row">
+            <button type="button" id="deviation-ok" class="small-button">I'm OK</button>
+            <button type="button" id="deviation-sos" class="small-button danger">Send SOS now</button>
+        </div>
+    </div>
+
+    <dialog id="sos-dialog" class="sos-dialog">
+        <h3>Get help now</h3>
+        <p id="sos-where" class="small muted"></p>
+        <div class="button-row wrap">
+            <a class="small-button danger" href="tel:112">Call 112</a>
+            <a class="small-button danger" href="tel:1091">Women helpline 1091</a>
+        </div>
+        <p class="small"><strong>Alert your trusted contacts</strong></p>
+        <div id="sos-contacts" class="sos-contacts"></div>
+        <div class="button-row wrap">
+            <button type="button" id="sos-share" class="small-button">Share via other apps</button>
+            <button type="button" id="sos-copy" class="small-button">Copy message</button>
+            <button type="button" id="sos-close" class="small-button ghost">Close</button>
+        </div>
+    </dialog>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="script.js"></script>
+</body>
+</html>

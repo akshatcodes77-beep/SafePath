@@ -4,7 +4,7 @@
   "description": "SafePath: safety-scored routes, live trip sharing and SOS (CoNSTruct 2.0 MVP)",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node start.js",
     "test": "node test/run.js"
   },
   "engines": { "node": ">=18" },

@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SafePath | Get there safely</title>
+    <meta name="description" content="Compare routes by safety, pick a bike or cab, share a ride, and let your family follow your live location.">
+    <meta name="theme-color" content="#000000">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body data-page="app">
+
+    <header class="navbar">
+        <a href="/app.html" class="logo" aria-label="SafePath home">SafePath</a>
+        <div class="nav-right">
+            <span id="demo-pill" class="pill" hidden title="No SMS provider is connected: login codes are shown on screen">Demo mode</span>
+            <button type="button" id="theme-btn" class="theme-btn" aria-label="Switch to dark mode"></button>
+            <button type="button" id="auth-btn" class="nav-button">Log in</button>
+            <div id="account" class="account" hidden>
+                <button type="button" id="account-btn" class="avatar" aria-haspopup="true" aria-expanded="false" aria-label="Account menu">?</button>
+                <div id="account-menu" class="account-menu" hidden>
+                    <div class="account-name" id="account-name"></div>
+                    <div class="account-sub muted small" id="account-sub"></div>
+                    <a href="/profile.html" class="menu-item">My profile</a>
+                    <button type="button" id="logout-btn" class="menu-item">Log out</button>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <main class="app">
+        <aside class="sheet" id="sheet">
+            <nav class="tabs" role="tablist" aria-label="SafePath sections">
+                <button type="button" class="tab active" role="tab" data-tab="ride" aria-selected="true">Ride</button>
+                <button type="button" class="tab" role="tab" data-tab="carpool" aria-selected="false">Carpool</button>
+                <button type="button" class="tab" role="tab" data-tab="circle" aria-selected="false">Safety circle</button>
+            </nav>
+
+            <div id="progress" class="progress" hidden aria-hidden="true"><i></i></div>
+            <div id="status" class="status" hidden role="status"></div>
+
+            <!-- ============================ RIDE ============================ -->
+            <section class="pane" id="pane-ride">
+                <h1 class="headline">Where to?</h1>
+
+                <form id="journey-form" class="journey-form" autocomplete="off">
+                    <div class="stops">
+                        <div class="stops-rail" aria-hidden="true"><span class="dot"></span><span class="line"></span><span class="square"></span></div>
+                        <div class="stops-fields">
+                            <div class="form-group">
+                                <label for="start" class="sr-only">Pickup</label>
+                                <div class="input-row">
+                                    <input id="start" type="text" placeholder="Pickup location" required>
+                                    <button type="button" id="use-location" class="icon-button" title="Use my current location" aria-label="Use my current location">&#9678;</button>
+                                    <button type="button" id="pin-start" class="icon-button" title="Choose on the map" aria-label="Choose pickup on the map">&#128205;</button>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label for="destination" class="sr-only">Destination</label>
+                                <div class="input-row">
+                                    <input id="destination" type="text" placeholder="Where to?" required>
+                                    <button type="button" id="pin-end" class="icon-button" title="Choose on the map" aria-label="Choose destination on the map">&#128205;</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="segmented" role="group" aria-label="How are you travelling?">
+                            <button type="button" class="seg active" data-mode="drive">Ride</button>
+                            <button type="button" class="seg" data-mode="walk">Walk</button>
+                        </div>
+                        <input type="hidden" id="mode" value="drive">
+                        <div class="form-group time-group">
+                            <label for="travel-time" class="sr-only">Leaving at</label>
+                            <input id="travel-time" type="time" required>
+                        </div>
+                    </div>
+
+                    <button type="submit" id="find-btn" class="primary-button">See routes &amp; prices</button>
+                    <button type="button" id="sample-btn" class="link-button">Try a sample trip in Pune</button>
+                </form>
+
+                <div id="routes" class="route-list"></div>
+
+                <div id="ride-options" class="panel-card" hidden>
+                    <div class="insight-head">
+                        <strong>Choose a ride</strong>
+                        <span class="badge">Estimate</span>
+                    </div>
+                    <div id="vehicle-list" class="vehicle-list" role="radiogroup" aria-label="Ride type"></div>
+                    <p id="fare-note" class="muted small"></p>
+                    <p class="small"><strong>Book this ride in your app</strong></p>
+                    <div class="book-row">
+                        <a id="book-uber" class="book-btn uber" href="#" target="_blank" rel="noopener">Uber</a>
+                        <a id="book-ola" class="book-btn" href="#" target="_blank" rel="noopener">Ola</a>
+                        <a id="book-rapido" class="book-btn" href="#" target="_blank" rel="noopener">Rapido</a>
+                        <button type="button" id="book-copy" class="book-btn">Copy trip</button>
+                    </div>
+                    <p class="muted small">SafePath opens the app or website for you; the booking, driver and payment happen there. Uber opens with pickup and drop filled in. Come back and tap <strong>Start safe trip</strong> so your family can follow the ride.</p>
+                </div>
+
+                <div id="trip-panel" class="panel-card" hidden>
+                    <div class="insight-head">
+                        <strong>Live journey</strong>
+                        <span id="trip-badge" class="badge">Not started</span>
+                    </div>
+                    <p id="trip-info" class="muted small">Start the journey to share a live link with people you trust.</p>
+                    <div id="vehicle-fields" class="vehicle-fields" hidden>
+                        <p class="small"><strong>Vehicle details</strong> <span class="muted">(optional, shown to your contacts)</span></p>
+                        <div class="form-row">
+                            <input id="veh-number" type="text" maxlength="14" placeholder="Number plate" autocapitalize="characters" aria-label="Number plate">
+                            <input id="veh-driver" type="text" maxlength="40" placeholder="Driver name" aria-label="Driver name">
+                        </div>
+                    </div>
+                    <div class="button-stack">
+                        <button type="button" id="trip-start" class="primary-button">Start safe trip</button>
+                        <div id="trip-active" hidden>
+                            <p class="small"><strong>Send the live link to</strong></p>
+                            <div id="share-targets" class="share-targets"></div>
+                            <div class="share-row">
+                                <input id="share-link" type="text" readonly aria-label="Live trip link">
+                                <button type="button" id="copy-link" class="small-button">Copy</button>
+                            </div>
+                            <div class="button-row">
+                                <button type="button" id="calm-open" class="small-button">Journey mode</button>
+                                <button type="button" id="share-btn" class="small-button">Share via other apps</button>
+                                <button type="button" id="arrived-btn" class="small-button">End trip / I've arrived</button>
+                            </div>
+                        </div>
+                    </div>
+                    <details class="demo-tools">
+                        <summary>Demo tools</summary>
+                        <p class="muted small">Test the live trip without moving. Open the share link in another tab to watch it update.</p>
+                        <div class="button-row wrap">
+                            <button type="button" id="sim-walk" class="small-button">Simulate trip</button>
+                            <button type="button" id="sim-deviate" class="small-button">Simulate off-route</button>
+                            <button type="button" id="sim-stop" class="small-button">Stop simulation</button>
+                        </div>
+                    </details>
+                </div>
+
+                <a id="gmaps-link" class="small-button gmaps" href="#" target="_blank" rel="noopener" hidden>Open this route in Google Maps</a>
+
+                <div id="help-card" class="panel-card" hidden>
+                    <div class="insight-head">
+                        <strong>Help points along this route</strong>
+                        <span class="badge" id="help-badge">OpenStreetMap</span>
+                    </div>
+                    <p id="help-summary" class="small muted"></p>
+                    <ul id="help-list" class="help-list"></ul>
+                </div>
+
+                <div id="insight" class="panel-card" hidden>
+                    <div class="insight-head">
+                        <strong>Advice for this journey</strong>
+                        <span id="insight-badge" class="badge"></span>
+                    </div>
+                    <p id="insight-text"></p>
+                </div>
+
+                <details class="panel-card how-it-works">
+                    <summary>How the safety score works</summary>
+                    <p class="small muted">Each route gets a 0-100 score from signals available today. It is an indicator, never a guarantee.</p>
+                    <ul class="small muted">
+                        <li><strong>Visibility:</strong> daylight at your travel time, boosted on main roads which are usually lit.</li>
+                        <li><strong>Activity:</strong> how busy streets typically are at that hour.</li>
+                        <li><strong>Exposure:</strong> routes much longer than the fastest option lose points.</li>
+                        <li><strong>Help nearby:</strong> police stations, hospitals, pharmacies, fuel stations and shops within 250 m.</li>
+                        <li><strong>Community reports:</strong> reports within 120 m reduce the score; older reports count less.</li>
+                    </ul>
+                    <p class="small muted">Prices are estimates from distance, time and time of day. SafePath does not dispatch drivers or take payment: book with the ride app you use, then travel with live sharing on.</p>
+                </details>
+            </section>
+
+            <!-- =========================== CARPOOL =========================== -->
+            <section class="pane" id="pane-carpool" hidden>
+                <h2 class="headline small-head">Share a ride</h2>
+                <p class="muted small">Going the same way? Find people leaving around the same time and split the fare. Enter your trip on the Ride tab first.</p>
+                <p id="cp-trip" class="cp-trip small" hidden></p>
+
+                <div class="panel-card">
+                    <div class="insight-head"><strong>Find a shared ride</strong></div>
+                    <label class="check"><input type="checkbox" id="cp-join-phone"> Share my phone number with the driver if I join</label>
+                    <button type="button" id="cp-search-btn" class="primary-button">Find riders going my way</button>
+                    <div id="cp-results" class="cp-list"></div>
+                </div>
+
+                <form id="cp-offer-form" class="panel-card">
+                    <div class="insight-head"><strong>Offer seats on my trip</strong></div>
+                    <p class="muted small">You are travelling and have room for others. They are matched to your route and time.</p>
+                    <div class="form-row">
+                        <label class="field-label" for="cp-seats">Free seats</label>
+                        <select id="cp-seats"><option>1</option><option>2</option><option>3</option></select>
+                    </div>
+                    <label class="check" id="cp-women-wrap" hidden><input type="checkbox" id="cp-women"> Women-only ride</label>
+                    <label class="check"><input type="checkbox" id="cp-phone"> Share my phone number with people who join</label>
+                    <button type="submit" class="small-button primary">Post my ride</button>
+                </form>
+
+                <div class="panel-card">
+                    <div class="insight-head"><strong>My shared rides</strong></div>
+                    <div id="cp-mine" class="cp-list"></div>
+                </div>
+                <p class="muted small">Carpooling here is a matching service between members. Meet in a public place, check the rider or driver details, and use live sharing.</p>
+            </section>
+
+            <!-- ======================== SAFETY CIRCLE ======================== -->
+            <section class="pane" id="pane-circle" hidden>
+                <h2 class="headline small-head">Safety circle</h2>
+                <p class="muted small">People who get your live location and SOS alerts. Up to 5 contacts.</p>
+                <div class="panel-card" id="contacts-card">
+                    <ul id="contact-list" class="contact-list"></ul>
+                    <form id="contact-form" class="contact-form" autocomplete="off" novalidate>
+                        <input id="contact-name" type="text" placeholder="Name (e.g. Dad)" maxlength="40" required>
+                        <div class="phone-field">
+                            <span class="prefix">+91</span>
+                            <input id="contact-phone" type="tel" inputmode="numeric" placeholder="10-digit mobile" pattern="[6-9][0-9]{9}" autocomplete="off" required>
+                        </div>
+                        <button type="submit" class="small-button primary">Add</button>
+                    </form>
+                    <p id="contact-error" class="field-error" hidden></p>
+                </div>
+            </section>
+        </aside>
+
+        <div class="map-wrap">
+            <div id="map" aria-label="Map"></div>
+            <div class="map-toolbar">
+                <button type="button" id="report-btn" class="small-button">+ Report a spot</button>
+            </div>
+            <div id="report-box" class="report-box" hidden>
+                <p class="small"><strong>Tap the map</strong> where you want to report.</p>
+                <p id="report-pos" class="small muted">No spot selected yet.</p>
+                <select id="report-category" aria-label="Report type">
+                    <option value="poorly_lit">Poorly lit</option>
+                    <option value="isolated">Isolated / empty</option>
+                    <option value="suspicious">Suspicious activity</option>
+                    <option value="harassment">Harassment</option>
+                    <option value="safe_spot">Feels safe (busy / shop / police)</option>
+                    <option value="other">Other</option>
+                </select>
+                <input id="report-note" type="text" maxlength="140" placeholder="Optional note (no names please)">
+                <div class="button-row">
+                    <button type="button" id="report-submit" class="small-button primary">Submit</button>
+                    <button type="button" id="report-cancel" class="small-button ghost">Cancel</button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <button type="button" id="sos-fab" class="sos-fab" aria-label="Send SOS">SOS</button>
+
+    <div id="calm" class="calm" hidden role="dialog" aria-label="Journey mode">
+        <div class="calm-card">
+            <div class="breath" aria-hidden="true"><i></i><i></i><span>&#128737;&#65039;</span></div>
+            <p class="breath-word" aria-hidden="true"><b>Breathe in…</b><b>…and out</b></p>
+            <h2>Relax, we're here.</h2>
+            <p class="calm-sub">SafePath is with you on this journey. Anything unusual, like leaving your route, is flagged and we check in with you first.</p>
+            <ul class="calm-list">
+                <li id="calm-share"></li>
+                <li id="calm-watch"></li>
+                <li>🚨 SOS is one tap away</li>
+            </ul>
+            <button type="button" id="calm-send" class="small-button primary calm-send">Send my live link</button>
+            <button type="button" id="calm-sos" class="calm-sos">SOS</button>
+            <div class="button-row calm-actions">
+                <button type="button" id="calm-hide" class="small-button">Hide this screen</button>
+                <button type="button" id="calm-end" class="small-button ghost">End trip</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="deviation-alert" class="deviation-alert" hidden role="alertdialog" aria-live="assertive">
+        <p><strong>You've left your planned route.</strong> Are you OK?</p>
+        <p class="small">Sending an SOS automatically in <span id="deviation-count">30</span>s.</p>
+        <div class="button-row">
+            <button type="button" id="deviation-ok" class="small-button">I'm OK</button>
+            <button type="button" id="deviation-sos" class="small-button danger">Send SOS now</button>
+        </div>
+    </div>
+
+    <dialog id="sos-dialog" class="dialog">
+        <h3>Get help now</h3>
+        <p id="sos-where" class="small muted"></p>
+        <div class="button-row wrap">
+            <a class="small-button danger" href="tel:112">Call 112</a>
+            <a class="small-button danger" href="tel:1091">Women helpline 1091</a>
+        </div>
+        <p class="small"><strong>Alert your safety circle</strong></p>
+        <div id="sos-contacts" class="sos-contacts"></div>
+        <div class="button-row wrap">
+            <button type="button" id="sos-share" class="small-button">Share via other apps</button>
+            <button type="button" id="sos-copy" class="small-button">Copy message</button>
+            <button type="button" id="sos-close" class="small-button ghost">Close</button>
+        </div>
+    </dialog>
+
+    <!-- ============================== LOG IN / SIGN UP ============================== -->
+    <dialog id="auth-dialog" class="dialog auth" aria-labelledby="auth-title">
+        <button type="button" class="dialog-x" id="auth-x" aria-label="Close">&times;</button>
+        <h2 id="auth-title">Log in or sign up</h2>
+        <p id="auth-reason" class="muted small" hidden></p>
+
+        <form id="auth-phone-form" class="auth-step" novalidate autocomplete="off">
+            <label for="auth-phone" class="field-label">Mobile number</label>
+            <div class="phone-field big">
+                <span class="prefix">+91</span>
+                <input id="auth-phone" type="tel" inputmode="numeric" placeholder="10-digit number" pattern="[6-9][0-9]{9}" autocomplete="tel-national" required>
+            </div>
+            <div id="auth-pass-wrap" hidden>
+                <label for="auth-pass" class="field-label">Password</label>
+                <input id="auth-pass" type="password" autocomplete="current-password" maxlength="100" class="bordered">
+            </div>
+            <button type="button" id="auth-usepw" class="link-button">Use my password instead</button>
+            <!-- Honeypot: invisible to people, bots fill it in -->
+            <div class="hp" aria-hidden="true"><label>Website <input type="text" id="auth-website" tabindex="-1" autocomplete="off"></label></div>
+            <div id="turnstile-box"></div>
+            <p id="auth-phone-err" class="field-error" hidden></p>
+            <button type="submit" id="auth-phone-btn" class="primary-button">Send code</button>
+            <button type="button" id="auth-switch" class="link-button"></button>
+            <p class="muted small">We send a 6-digit code to verify it is you. No passwords. A quick automatic check keeps bots out.</p>
+            <details class="bot-info">
+                <summary>How SafePath stops bots</summary>
+<pre>1. HONEYPOT   hidden field "website"
+              humans never see it; a bot fills it -> reject
+2. TIMING     form submitted < 1.2 s after it opened -> reject
+3. PROOF OF WORK
+   server -> random salt + difficulty (16 bits)
+   browser: find nonce where SHA256(salt:nonce)
+            starts with 16 zero bits (~65,000 tries)
+   server : checks with ONE hash; each puzzle works
+            once and expires in 5 min
+   (a phone does it in a blink; a bot sending
+    thousands of requests pays for every one)
+4. RATE LIMITS per IP, 3 codes / 10 min per number,
+              5 wrong codes -> code destroyed
+5. OTP        6 random digits, stored only as a
+              keyed hash, expires in 5 min, one use
+6. CAPTCHA    Cloudflare Turnstile, verified on the
+              server (switch on with two keys)</pre>
+            </details>
+        </form>
+
+        <form id="auth-otp-form" class="auth-step" hidden novalidate autocomplete="off">
+            <p class="small">Enter the code sent to <strong id="auth-otp-to"></strong></p>
+            <div id="auth-demo" class="demo-banner" hidden>
+                <strong>Demo mode.</strong> No SMS provider is connected, so no text message is sent. Your code is
+                <button type="button" id="auth-demo-code" class="code-chip"></button>
+            </div>
+            <label for="auth-otp" class="field-label">6-digit code</label>
+            <input id="auth-otp" class="otp-input" type="text" inputmode="numeric" maxlength="6" placeholder="------" autocomplete="one-time-code" required>
+            <p id="auth-otp-err" class="field-error" hidden></p>
+            <button type="submit" id="auth-otp-btn" class="primary-button">Verify</button>
+            <div class="button-row">
+                <button type="button" id="auth-resend" class="link-button" disabled>Resend code</button>
+                <button type="button" id="auth-change" class="link-button">Change number</button>
+            </div>
+        </form>
+
+        <form id="auth-name-form" class="auth-step" hidden novalidate autocomplete="off">
+            <p class="small"><strong>Number verified.</strong> <span id="auth-new-note">Create your account.</span></p>
+            <label for="auth-name" class="field-label">Your name</label>
+            <input id="auth-name" type="text" maxlength="40" placeholder="First name" autocomplete="given-name" required>
+            <label class="check"><input type="checkbox" id="auth-woman"> I identify as a woman <span class="muted">(optional; lets you join and offer women-only shared rides)</span></label>
+            <p id="auth-name-err" class="field-error" hidden></p>
+            <button type="submit" id="auth-name-btn" class="primary-button">Create account</button>
+        </form>
+    </dialog>
+
+    <footer>
+        <span class="logo">SafePath</span>
+        <small>Prototype · Safety scores and fares are indicative estimates, not guarantees. In danger, call 112.</small>
+    </footer>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="auth.js"></script>
+    <script src="script.js"></script>
+</body>
+</html>

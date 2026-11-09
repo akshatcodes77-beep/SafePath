@@ -1,5 +1,5 @@
 run = "npm start"
-entrypoint = "server.js"
+entrypoint = "start.js"
 modules = ["nodejs-20"]
 
 [nix]

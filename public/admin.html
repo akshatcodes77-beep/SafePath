@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SafePath | Admin</title>
+    <meta name="robots" content="noindex">
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header class="navbar"><a href="/" class="logo">SafePath</a><span class="pill">Admin</span></header>
+    <main class="admin-wrap">
+        <h1 class="headline">Database &amp; usage</h1>
+        <form id="key-form" class="stops-fields" style="max-width:420px">
+            <label for="key" class="field-label">Admin key (the ADMIN_KEY secret)</label>
+            <input id="key" type="password" autocomplete="off" style="border:1px solid var(--line)">
+            <button class="primary-button" type="submit">Load</button>
+        </form>
+        <p id="msg" class="field-error" hidden></p>
+        <div id="out" hidden>
+            <p class="muted small" id="engine"></p>
+            <div id="stats" class="stat-grid"></div>
+            <h3>Last 14 days: searches</h3>
+            <div id="bars" class="day-bars"></div>
+            <p class="muted small" id="bar-note"></p>
+            <h3>Downloads (CSV)</h3>
+            <div class="button-row wrap" id="exports"></div>
+            <h3 style="margin-top:20px">Newest accounts (phone numbers masked)</h3>
+            <div class="table-scroll"><table><thead><tr><th>Name</th><th>Phone</th><th>Joined</th><th>Last login</th></tr></thead><tbody id="users"></tbody></table></div>
+        </div>
+    </main>
+    <script>
+    (function () {
+        'use strict';
+        var $ = function (id) { return document.getElementById(id); };
+        var LABELS = { users: 'Accounts', activeUsers7d: 'Active (7 days)', searches: 'Searches', rideSelections: 'Ride picks', tripsStarted: 'Trips started', tripsEnded: 'Trips ended', tripsWithSos: 'Trips with SOS', sosEvents: 'SOS alerts', reports: 'Safety reports', trustedContacts: 'Trusted contacts', carpoolOffers: 'Carpool offers', carpoolOpen: 'Open carpools', carpoolJoins: 'Carpool joins' };
+        function stat(label, v) {
+            var d = document.createElement('div'); d.className = 'stat';
+            var b = document.createElement('b'); b.textContent = v;
+            var s = document.createElement('span'); s.textContent = label;
+            d.append(b, s); return d;
+        }
+        function fmt(ts) { return ts ? new Date(ts).toLocaleString() : '-'; }
+        $('key-form').addEventListener('submit', async function (e) {
+            e.preventDefault();
+            var key = $('key').value.trim();
+            $('msg').hidden = true;
+            try {
+                var res = await fetch('/api/admin/stats', { headers: { 'x-admin-key': key } });
+                var d = await res.json();
+                if (!res.ok) throw new Error(res.status === 503 ? 'Admin is off: set the ADMIN_KEY secret on the server.' : 'Wrong key.');
+                $('out').hidden = false;
+                $('engine').textContent = 'Stored in: ' + (d.engine || 'database') + '. Data persists across restarts.';
+                $('stats').textContent = '';
+                Object.keys(LABELS).forEach(function (k) { if (k in d.totals) $('stats').append(stat(LABELS[k], d.totals[k])); });
+                var max = Math.max.apply(null, d.byDay.map(function (x) { return x.searches; }).concat([1]));
+                $('bars').textContent = '';
+                d.byDay.forEach(function (x) { var b = document.createElement('div'); b.style.height = Math.max(2, Math.round(x.searches / max * 100)) + '%'; b.title = x.date + ': ' + x.searches; $('bars').append(b); });
+                $('bar-note').textContent = 'Busiest day: ' + max + ' searches.';
+                $('exports').textContent = '';
+                ['users', 'contacts', 'trips', 'carpools', 'reports', 'events'].forEach(function (c) {
+                    var b = document.createElement('button'); b.type = 'button'; b.className = 'small-button'; b.textContent = c + '.csv';
+                    b.addEventListener('click', async function () {
+                        var r = await fetch('/api/admin/export?coll=' + c + '&format=csv', { headers: { 'x-admin-key': key } });
+                        var blob = await r.blob(); var a = document.createElement('a');
+                        a.href = URL.createObjectURL(blob); a.download = c + '.csv'; a.click();
+                    });
+                    $('exports').append(b);
+                });
+                $('users').textContent = '';
+                d.recentUsers.forEach(function (u) {
+                    var tr = document.createElement('tr');
+                    [u.name, u.phone, fmt(u.joined), fmt(u.lastLogin)].forEach(function (t) { var td = document.createElement('td'); td.textContent = t; tr.append(td); });
+                    $('users').append(tr);
+                });
+            } catch (err) { $('msg').textContent = err.message; $('msg').hidden = false; }
+        });
+    })();
+    </script>
+</body>
+</html>

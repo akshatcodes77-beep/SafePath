@@ -4,12 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SafePath | Live journey</title>
+    <meta name="robots" content="noindex">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <script src="theme.js"></script>
     <link rel="stylesheet" href="style.css">
 </head>
 <body class="track-body">
     <header class="navbar">
-        <a href="/" class="logo"><span class="logo-icon">S</span>SafePath</a>
+        <a href="/" class="logo">SafePath</a>
         <span id="track-chip" class="badge">Loading…</span>
     </header>
 
@@ -18,6 +20,7 @@
         <div class="track-info">
             <h2 id="track-title">Live journey</h2>
             <p id="track-sub" class="muted small"></p>
+            <div id="track-vehicle" class="track-vehicle" hidden></div>
         </div>
         <div id="map" class="track-map"></div>
         <p class="muted small track-foot">
@@ -48,7 +51,7 @@
         if (hasMap) {
             map = L.map('map').setView([20.5937, 78.9629], 5);
             var base = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                maxZoom: 19, className: 'osm-dark',
+                maxZoom: 19,
                 attribution: '&copy; OpenStreetMap contributors'
             }).addTo(map);
             var tileErrors = 0;
@@ -56,7 +59,7 @@
                 if (++tileErrors === 6) {
                     map.removeLayer(base);
                     L.tileLayer('https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png', {
-                        maxZoom: 19, subdomains: 'abc', className: 'osm-dark',
+                        maxZoom: 19, subdomains: 'abc',
                         attribution: '&copy; OpenStreetMap contributors'
                     }).addTo(map);
                 }
@@ -91,12 +94,21 @@
                 return;
             }
 
-            title.textContent = (data.from || 'Start') + ' → ' + (data.to || 'Destination');
+            var who = data.name ? data.name + ' is travelling' : 'Live journey';
+            title.textContent = data.to ? who + ': ' + (data.from || 'Start') + ' → ' + data.to : (data.name ? data.name + ' is sharing a live location' : 'Live location');
+            var vb = document.getElementById('track-vehicle');
+            var v = data.vehicle || {};
+            var names = { bike: 'Bike', auto: 'Auto', cab_mini: 'Cab Mini', cab_sedan: 'Cab Sedan' };
+            vb.textContent = '';
+            [names[v.type], v.number && 'Plate ' + v.number, v.driver && 'Driver ' + v.driver].filter(Boolean).forEach(function (t) {
+                var c = document.createElement('span'); c.className = 'badge'; c.textContent = t; vb.appendChild(c);
+            });
+            vb.hidden = !vb.childNodes.length;
             var offset = data.serverTime - Date.now();
             var last = data.positions.length ? data.positions[data.positions.length - 1] : null;
 
             if (hasMap && data.route && data.route.length && !routeLine) {
-                routeLine = L.polyline(data.route, { color: '#8ce0ae', weight: 5, opacity: 0.6, dashArray: '2 8' }).addTo(map);
+                routeLine = L.polyline(data.route, { color: '#000', weight: 5, opacity: 0.6, dashArray: '2 8' }).addTo(map);
             }
             if (hasMap && data.positions.length) {
                 var pts = data.positions.map(function (p) { return [p.lat, p.lng]; });

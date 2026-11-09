@@ -72,7 +72,9 @@
       if (!res.ok) {
         let msg = 'Request failed (' + res.status + ')';
         try { msg = (await res.json()).error || msg; } catch (_) {}
-        throw new Error(msg);
+        const err = new Error(msg);
+        err.status = res.status;
+        throw err;
       }
       return await res.json();
     } finally {
@@ -82,6 +84,23 @@
   const postJson = (url, body, timeoutMs) =>
     fetchJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, timeoutMs);
 
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
+  const fmtTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  // Run a request that needs an account; if the session is missing, ask the person to log in and retry once.
+  async function authed(fn, reason) {
+    try { return await fn(); } catch (e) {
+      if (e.status === 401 && (await SP.requireLogin(reason))) return fn();
+      throw e;
+    }
+  }
+
+  function setBusy(on) { const p = $('progress'); if (p) p.hidden = !on; }
+
   function setStatus(msg, kind) {
     const el = $('status');
     if (!msg) { el.hidden = true; return; }
@@ -90,7 +109,14 @@
     el.className = 'status' + (kind ? ' ' + kind : '');
   }
 
-  const scoreColor = (s) => (s >= 75 ? '#55bd83' : s >= 55 ? '#e8b84a' : '#ef6b6b');
+  // Route colours follow the ranking: safest = green, next = orange, least safe = red.
+  const RANK_COLORS = ['#06a557', '#f08a00', '#d93025'];
+  const RANK_WORDS = ['Safest', 'Next best', 'Least safe'];
+  function rankOf(i) {
+    const order = state.routes.map((_, k) => k).sort((x, y) => state.routes[y].score - state.routes[x].score || x - y);
+    return order.indexOf(i);
+  }
+  const routeColor = (i) => RANK_COLORS[Math.min(rankOf(i), 2)];
   const CATEGORY = {
     harassment: { label: 'Harassment', color: '#ef6b6b' },
     suspicious: { label: 'Suspicious activity', color: '#f08a5d' },
@@ -111,6 +137,13 @@
     help: [], // help points (police, pharmacies, ...) near the routes
     meta: null, // {from, to, mode, hour, demo}
     trip: null, // {id, token, active, watchId, lastPost}
+    enter: false, // true while the first results animate in
+    run: 0, // increases with every search, so slow answers from an older search are ignored
+    userPicked: false,
+    helpDone: false,
+    fares: null, // per route: list of vehicle fare estimates (ride mode)
+    vehicle: 'cab_mini',
+    contacts: [],
     lastPos: null,
     userMarker: null,
     sim: null,
@@ -129,10 +162,9 @@
   let helpLayer = null;
   if (window.L) {
     map = L.map('map').setView([20.5937, 78.9629], 5);
-    // Standard OpenStreetMap tiles (no API key). CSS makes them dark to match the page.
+    // Standard OpenStreetMap tiles (no API key).
     const base = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      className: 'osm-dark',
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     }).addTo(map);
     let tileErrors = 0;
@@ -142,8 +174,7 @@
         L.tileLayer('https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png', {
           maxZoom: 19,
           subdomains: 'abc',
-          className: 'osm-dark',
-          attribution: '&copy; OpenStreetMap contributors',
+              attribution: '&copy; OpenStreetMap contributors',
         }).addTo(map);
       }
     });
@@ -180,7 +211,7 @@
       data.reports.forEach((r) => {
         const cat = CATEGORY[r.category] || CATEGORY.other;
         const m = L.circleMarker([r.lat, r.lng], {
-          radius: 7, color: '#081511', weight: 2, fillColor: cat.color, fillOpacity: 0.95,
+          radius: 7, color: '#fff', weight: 2, fillColor: cat.color, fillOpacity: 0.95,
         });
         const box = document.createElement('div');
         const t = document.createElement('strong');
@@ -322,30 +353,36 @@
     throw serverErr;
   }
 
+  function detourVias(a, b) {
+    const mid = { lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 };
+    const dLat = b.lat - a.lat;
+    const dLng = (b.lng - a.lng) * Math.cos(toRad(mid.lat));
+    const len = Math.hypot(dLat, dLng) || 1;
+    const off = 0.22;
+    const perp = [-dLng / len, dLat / len];
+    return [1, -1].map((sgn) => ({
+      lat: mid.lat + sgn * perp[0] * len * off,
+      lng: mid.lng + (sgn * perp[1] * len * off) / Math.cos(toRad(mid.lat)),
+    }));
+  }
+
+  // Alternatives: the routing server's own alternatives first; if there is only one route,
+  // two detours via side waypoints. For walking (which rarely returns alternatives) the detour
+  // requests are started at the same time as the main request, so nothing waits in a queue.
   async function getRoutes(a, b, mode) {
-    let routes = await osrm(mode, [a, b], true);
+    const startVias = () => detourVias(a, b).map((v) => osrm(mode, [a, v, b], false).then((r) => r[0], () => null));
+    const early = mode === 'walk' ? startVias() : null;
+    const routes = await osrm(mode, [a, b], true);
     if (routes.length < 2) {
-      // Many walking profiles return a single route. Ask for detours via side waypoints.
-      const mid = { lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 };
-      const dLat = b.lat - a.lat;
-      const dLng = (b.lng - a.lng) * Math.cos(toRad(mid.lat));
-      const len = Math.hypot(dLat, dLng) || 1;
-      const off = 0.22;
-      const perp = [-dLng / len, dLat / len];
-      const vias = [1, -1].map((sgn) => ({
-        lat: mid.lat + sgn * perp[0] * len * off,
-        lng: mid.lng + (sgn * perp[1] * len * off) / Math.cos(toRad(mid.lat)),
-      }));
-      const results = await Promise.allSettled(vias.map((v) => osrm(mode, [a, v, b], false)));
-      results.forEach((r) => {
-        if (r.status !== 'fulfilled') return;
-        const cand = r.value[0];
+      const cands = await Promise.all(early || startVias());
+      cands.forEach((cand) => {
+        if (!cand) return;
         const tooLong = cand.distance > routes[0].distance * 1.8;
         const novel = routes.every((x) => meanDeviation(cand.coords, x.coords) > 60);
         if (!tooLong && novel) routes.push(cand);
       });
     }
-    return routes.sort((a, b) => a.duration - b.duration).slice(0, 3);
+    return routes.sort((x, y) => x.duration - y.duration).slice(0, 3);
   }
 
   function syntheticRoutes(a, b, mode) {
@@ -377,11 +414,13 @@
   // -------------------------------------------------------- render results
   function routeName(i) { return 'Route ' + String.fromCharCode(65 + i); }
 
+  // Returns false when a newer search replaced the routes while the server was working.
   async function scoreRoutes() {
-    const hour = state.meta.hour;
+    const raw = state.rawRoutes;
     const payload = {
-      hour,
-      routes: state.rawRoutes.map((r, i) => ({
+      hour: state.meta.hour,
+      mode: state.meta.mode,
+      routes: raw.map((r, i) => ({
         id: String(i),
         coords: decimate(r.coords, 300),
         distance: r.distance,
@@ -390,30 +429,36 @@
         helpPoints: r.helpPoints === undefined ? null : r.helpPoints,
       })),
     };
-    const { scores } = await postJson('/api/score', payload);
-    state.routes = state.rawRoutes.map((r, i) => ({ ...r, ...scores[i], name: routeName(i) }));
+    const out = await postJson('/api/score', payload);
+    if (raw !== state.rawRoutes) return false;
+    state.routes = raw.map((r, i) => ({ ...r, ...out.scores[i], name: routeName(i) }));
+    state.fares = out.fares || null;
+    return true;
   }
 
-  function drawRoutes() {
+  function drawRoutes(fit) {
     state.layers.forEach((l) => l.remove());
     state.markers.forEach((l) => l.remove());
     state.layers = [];
     state.markers = [];
     if (!map) return;
     state.routes.forEach((r, i) => {
-      const line = L.polyline(r.coords, { color: scoreColor(r.score), weight: 5, opacity: 0.6 }).addTo(map);
-      line.on('click', () => selectRoute(i));
+      const line = L.polyline(r.coords, { color: routeColor(i), weight: 5, opacity: 0.6 }).addTo(map);
+      line.on('click', () => selectRoute(i, true));
       state.layers.push(line);
     });
     styleLayers();
-    const bounds = L.latLngBounds(state.routes.flatMap((r) => r.coords));
-    map.fitBounds(bounds, { padding: [40, 40] });
+    if (fit !== false) map.fitBounds(L.latLngBounds(state.routes.flatMap((r) => r.coords)), { padding: [40, 40] });
     state.markers.push(
-      L.circleMarker(state.routes[0].coords[0], { radius: 8, color: '#081511', weight: 3, fillColor: '#f3f8f4', fillOpacity: 1 })
-        .addTo(map).bindTooltip('Start'),
-      L.circleMarker(state.routes[0].coords.slice(-1)[0], { radius: 8, color: '#081511', weight: 3, fillColor: '#8ce0ae', fillOpacity: 1 })
+      L.circleMarker(state.routes[0].coords[0], { radius: 8, color: '#000', weight: 3, fillColor: '#fff', fillOpacity: 1 })
+        .addTo(map).bindTooltip('Pickup'),
+      L.circleMarker(state.routes[0].coords.slice(-1)[0], { radius: 8, color: '#fff', weight: 3, fillColor: '#000', fillOpacity: 1 })
         .addTo(map).bindTooltip('Destination')
     );
+  }
+  // Re-colour the lines after a re-score without moving the map.
+  function recolor() {
+    state.layers.forEach((l, i) => { if (state.routes[i]) l.setStyle({ color: routeColor(i) }); });
   }
 
   function styleLayers() {
@@ -424,6 +469,13 @@
     });
   }
 
+  // Bike / auto / cab estimates shown right under each route (ride mode).
+  function priceStrip(i) {
+    const fr = state.meta && state.meta.mode === 'drive' && state.fares && state.fares[i];
+    if (!fr) return '';
+    return `<div class="price-strip">${fr.map((f) => `<span title="${esc(f.name)} estimate">${esc(f.icon)} ₹${f.typical}</span>`).join('')}<em>estimate</em></div>`;
+  }
+
   function renderCards() {
     const fastest = state.routes.reduce((m, r, i, a) => (r.duration < a[m].duration ? i : m), 0);
     const best = state.routes.reduce((m, r, i, a) => (r.score > a[m].score ? i : m), 0);
@@ -432,16 +484,17 @@
         const bar = (label, v) =>
           `<div class="bar"><span>${label}</span><div class="bar-track"><div class="bar-fill" style="width:${v}%"></div></div><span>${v}</span></div>`;
         return `
-        <button type="button" class="route-card${i === state.selected ? ' selected' : ''}" data-i="${i}">
+        <button type="button" class="route-card${i === state.selected ? ' selected' : ''}${state.helpDone ? '' : ' score-pending'}${state.enter ? ' enter' : ''}" data-i="${i}" style="--i:${i}">
           <div class="route-head">
             <span class="route-name">${esc(r.name)}</span>
             ${i === fastest ? '<span class="tag">Fastest</span>' : ''}
-            ${i === best ? '<span class="tag best">Highest score</span>' : ''}
+            <span class="tag rank${Math.min(rankOf(i), 2)}">${RANK_WORDS[Math.min(rankOf(i), 2)]}</span>
           </div>
           <div class="route-meta">${Math.max(1, Math.round(r.duration / 60))} min · ${(r.distance / 1000).toFixed(1)} km</div>
+          ${priceStrip(i)}
           <div class="score-row">
-            <div class="score-ring" style="--c:${scoreColor(r.score)}">${r.score}</div>
-            <div class="score-label">${esc(r.label)}<small>Confidence: ${esc(r.confidence)}</small></div>
+            <div class="score-ring" style="--c:${routeColor(i)}">${r.score}</div>
+            <div class="score-label">${esc(r.label)}<small>${state.helpDone ? 'Confidence: ' + esc(r.confidence) : 'Checking police, shops &amp; pharmacies nearby…'}</small></div>
           </div>
           <div class="bars">
             ${bar('Visibility', r.breakdown.visibility)}
@@ -454,17 +507,20 @@
       })
       .join('');
     $('routes').querySelectorAll('.route-card').forEach((el) =>
-      el.addEventListener('click', () => selectRoute(Number(el.dataset.i)))
+      el.addEventListener('click', () => selectRoute(Number(el.dataset.i), true))
     );
   }
 
-  function selectRoute(i) {
+  function selectRoute(i, byUser) {
     state.selected = i;
+    if (byUser) { state.userPicked = true; SP.track('route_selected', { i, mode: state.meta && state.meta.mode }); }
     styleLayers();
     $('routes').querySelectorAll('.route-card').forEach((el, k) => el.classList.toggle('selected', k === i));
     if (map) map.fitBounds(L.latLngBounds(state.routes[i].coords), { padding: [40, 40] });
     renderHelp();
     updateGoogleLink();
+    renderVehicles();
+    renderCpTrip();
   }
 
   // ---------------------------------------------------- Google Maps deep link
@@ -751,7 +807,7 @@
     input.value = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
     if (state.pinMarkers[key]) state.pinMarkers[key].remove();
     state.pinMarkers[key] = L.circleMarker([lat, lng], {
-      radius: 8, color: '#081511', weight: 3, fillColor: key === 'start' ? '#f3f8f4' : '#8ce0ae', fillOpacity: 1,
+      radius: 8, color: key === 'start' ? '#000' : '#fff', weight: 3, fillColor: key === 'start' ? '#fff' : '#000', fillOpacity: 1,
     }).addTo(map).bindTooltip(key === 'start' ? 'Start' : 'Destination');
     setStatus('Point set. Looking up the place name…');
     try {
@@ -791,6 +847,99 @@
     return h + (m || 0) / 60;
   }
 
+  // ------------------------------------------------------------ ride options
+  function renderVehicles() {
+    const box = $('ride-options');
+    const fares = state.meta && state.meta.mode === 'drive' && state.fares && state.fares[state.selected];
+    $('vehicle-fields').hidden = !fares;
+    if (!fares) { box.hidden = true; return; }
+    box.hidden = false;
+    if (!fares.some((f) => f.id === state.vehicle)) state.vehicle = 'cab_mini';
+    const list = $('vehicle-list');
+    list.innerHTML = '';
+    fares.forEach((f, idx) => {
+      const b = el('button', 'vehicle' + (f.id === state.vehicle ? ' selected' : ''));
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      b.setAttribute('aria-checked', String(f.id === state.vehicle));
+      const main = el('div', 'vehicle-main');
+      main.append(el('strong', '', f.name), el('small', '', `${f.etaMin} min · ${f.seats} ${f.seats === 1 ? 'seat' : 'seats'}`));
+      // carpooling is for autos and cabs only (a bike carries one rider)
+      if (f.id !== 'bike') main.append(el('small', 'carpool-hint', `🤝 Carpool ≈ ₹${Math.max(5, Math.round(f.typical / 2 / 5) * 5)} each`));
+      const price = el('div', 'vehicle-price', '₹' + f.typical);
+      price.append(el('small', '', `₹${f.low}–${f.high}`));
+      b.append(el('div', 'vehicle-icon', f.icon), main, price);
+      b.style.setProperty('--i', idx);
+      if (state.enter) b.classList.add('enter');
+      b.addEventListener('click', () => {
+        state.vehicle = f.id;
+        SP.track('ride_selected', { v: f.id });
+        renderVehicles();
+      });
+      list.append(b);
+    });
+    updateBookLinks();
+    const busy = fares.some((f) => f.busy);
+    $('fare-note').textContent =
+      'Estimated from distance, time and time of day' + (busy ? ' (busy hours cost more)' : '') +
+      '. This is not a booking: book with your ride app, then start a safe trip here to share it live.';
+  }
+
+  // Opens the ride apps. Uber supports a documented "universal link" with pickup and drop-off;
+  // for Ola and Rapido we open their booking sites (no public pre-fill link we can rely on).
+  function updateBookLinks() {
+    const r = state.routes[state.selected];
+    if (!r || !state.meta) return;
+    const a = r.coords[0];
+    const b = r.coords[r.coords.length - 1];
+    const e = encodeURIComponent;
+    const f = (n) => Number(n).toFixed(6);
+    $('book-uber').href =
+      `https://m.uber.com/ul/?action=setPickup&pickup%5Blatitude%5D=${f(a[0])}&pickup%5Blongitude%5D=${f(a[1])}&pickup%5Bnickname%5D=${e(state.meta.from.slice(0, 60))}` +
+      `&dropoff%5Blatitude%5D=${f(b[0])}&dropoff%5Blongitude%5D=${f(b[1])}&dropoff%5Bnickname%5D=${e(state.meta.to.slice(0, 60))}`;
+    $('book-ola').href =
+      `https://book.olacabs.com/?serviceType=p2p&lat=${f(a[0])}&lng=${f(a[1])}&pickup=${e(state.meta.from.slice(0, 60))}` +
+      `&drop_lat=${f(b[0])}&drop_lng=${f(b[1])}&drop=${e(state.meta.to.slice(0, 60))}`;
+    $('book-rapido').href = 'https://www.rapido.bike/';
+  }
+
+  const routeCache = new Map(); // routes + help points per journey, so changing only the time is instant
+  const CACHE_MS = 10 * 60e3;
+  const cacheKey = (a, b, mode) => `${mode}|${a.lat.toFixed(5)},${a.lng.toFixed(5)}|${b.lat.toFixed(5)},${b.lng.toFixed(5)}`;
+  function remember(key, val) {
+    routeCache.set(key, { ...val, t: Date.now() });
+    if (routeCache.size > 12) routeCache.delete(routeCache.keys().next().value);
+  }
+  function applyHelp(help) {
+    if (!help) return;
+    state.help = help;
+    state.rawRoutes.forEach((r) => {
+      r.helpPoints = help.filter((p) => distanceToRoute([p.lat, p.lng], r.coords) <= HELP_RADIUS_M).length;
+    });
+  }
+  const bestIndex = () => state.routes.reduce((m, r, i, arr) => (r.score > arr[m].score ? i : m), 0);
+
+  // Second stage: runs in the background while the person already sees routes and prices.
+  async function refineWithHelp(run, key, helpPromise) {
+    let help = null;
+    try { help = await helpPromise; } catch (_) { /* scores stay provisional */ }
+    if (run !== state.run) return;
+    if (help) { const e = routeCache.get(key); if (e) e.help = help; }
+    applyHelp(help);
+    state.helpDone = true;
+    try { if (help) await scoreRoutes(); } catch (_) { /* keep the first scores */ }
+    if (run !== state.run) return;
+    if (!state.userPicked) state.selected = bestIndex();
+    recolor();
+    styleLayers();
+    renderCards();
+    renderHelp();
+    updateGoogleLink();
+    renderVehicles();
+    setBusy(false);
+    loadInsight();
+  }
+
   async function findRoutes(ev, opts) {
     if (ev && ev.preventDefault) ev.preventDefault();
     const sample = Boolean(opts && opts.sample);
@@ -799,34 +948,51 @@
     const startText = $('start').value.trim();
     const endText = $('destination').value.trim();
     if (!startText || !endText) { setStatus('Please enter both locations.', 'error'); return; }
-    if (state.trip && state.trip.active) { setStatus('End your current journey before planning a new one.', 'error'); return; }
 
+    const run = ++state.run;
     const btn = $('find-btn');
     btn.disabled = true;
-    $('routes').innerHTML = '';
+    $('routes').innerHTML = '<div class="skeleton" style="--i:0"></div><div class="skeleton" style="--i:1"></div><div class="skeleton" style="--i:2"></div>';
     $('insight').hidden = true;
     $('trip-panel').hidden = true;
     $('help-card').hidden = true;
+    $('ride-options').hidden = true;
     $('gmaps-link').hidden = true;
     setStatus('Finding locations…');
+    setBusy(true);
     const mode = $('mode').value;
+    SP.track('search', { mode });
 
     try {
-      const a = state.fixed.start || (await geocode(startText));
-      const b = state.fixed.end || (await geocode(endText));
-      if (haversine([a.lat, a.lng], [b.lat, b.lng]) < 50) throw new Error('Your start and destination are almost the same place. Please choose two different places.');
+      // both places are looked up at the same time
+      const [a, b] = await Promise.all([
+        state.fixed.start || geocode(startText),
+        state.fixed.end || geocode(endText),
+      ]);
+      if (run !== state.run) return;
+      if (haversine([a.lat, a.lng], [b.lat, b.lng]) < 50) throw new Error('Your pickup and destination are almost the same place. Please choose two different places.');
       if (!state.fixed.start) state.fixed.start = a;
       if (!state.fixed.end) state.fixed.end = b;
 
-      setStatus('Finding routes…');
+      const key = cacheKey(a, b, mode);
+      let entry = routeCache.get(key);
+      if (entry && Date.now() - entry.t > CACHE_MS) { routeCache.delete(key); entry = null; }
       let demo = false;
-      try {
-        state.rawRoutes = await getRoutes(a, b, mode);
-      } catch (e) {
-        // Made-up routes are only ever shown for the built-in sample journey, never for real places.
-        if (!sample) throw e;
-        state.rawRoutes = syntheticRoutes(a, b, mode);
-        demo = true;
+      if (entry) {
+        state.rawRoutes = entry.routes.map((r) => ({ ...r }));
+        routeApprox = entry.approx;
+      } else {
+        setStatus('Finding routes…');
+        try {
+          state.rawRoutes = await getRoutes(a, b, mode);
+        } catch (e) {
+          // Made-up routes are only ever shown for the built-in sample journey, never for real places.
+          if (!sample) throw e;
+          state.rawRoutes = syntheticRoutes(a, b, mode);
+          demo = true;
+        }
+        if (run !== state.run) return;
+        if (!demo) remember(key, { routes: state.rawRoutes.map((r) => ({ ...r })), approx: routeApprox, help: undefined });
       }
       if (!demo) {
         if (startText !== 'My current location') addRecent({ name: startText, lat: a.lat, lng: a.lng });
@@ -834,79 +1000,345 @@
       }
       state.meta = { from: startText, to: endText, mode, hour: hourFromInput(), demo };
       state.selected = 0;
-
+      state.userPicked = false;
       state.help = [];
       state.rawRoutes.forEach((r) => { delete r.helpPoints; });
-      if (!demo) {
-        setStatus('Looking for police, pharmacies and shops near the routes…');
-        const help = await fetchHelpPoints(state.rawRoutes);
-        if (help) {
-          state.help = help;
-          state.rawRoutes.forEach((r) => {
-            r.helpPoints = help.filter((p) => distanceToRoute([p.lat, p.lng], r.coords) <= HELP_RADIUS_M).length;
-          });
-        }
-      }
+
+      // help points (police, pharmacies, shops) are fetched in the background, in parallel with scoring
+      const helpKnown = entry && entry.help ? entry.help : null;
+      if (helpKnown) applyHelp(helpKnown);
+      state.helpDone = demo || Boolean(helpKnown);
+      const helpPromise = state.helpDone ? null : fetchHelpPoints(state.rawRoutes);
 
       setStatus('Scoring routes…');
-      await scoreRoutes();
-      const best = state.routes.reduce((m, r, i, arr) => (r.score > arr[m].score ? i : m), 0);
-      state.selected = best;
-      drawRoutes();
+      if (!(await scoreRoutes())) return;
+      if (run !== state.run) return;
+      state.selected = bestIndex();
+      state.enter = true;
+      drawRoutes(true);
       renderCards();
       renderHelp();
       updateGoogleLink();
+      renderVehicles();
+      renderCpTrip();
+      state.enter = false;
       if (!state.trip || !state.trip.active) {
-        setTripUi(false, 'Start the journey to share a live link with trusted contacts.', 'Not started');
+        setTripUi(false, 'Start the journey to share a live link with people you trust.', 'Not started');
       }
       $('trip-panel').hidden = false;
-      if (demo) setStatus('Live routing is unavailable, so these are sample routes for demonstration only.', 'warn');
+      if (state.trip && state.trip.active) setStatus('Your live journey is still being shared. Comparing routes does not affect it. Tap "End trip" when you arrive.', '');
+      else if (demo) setStatus('Live routing is unavailable, so these are sample routes for demonstration only.', 'warn');
       else if (routeApprox) setStatus('Walking routes are approximate right now because the main routing server is busy.', 'warn');
       else setStatus('');
+      btn.disabled = false;
       loadReports();
-      loadInsight();
+      if (helpPromise) refineWithHelp(run, key, helpPromise);
+      else { setBusy(false); loadInsight(); }
     } catch (e) {
-      setStatus(e.message || 'Something went wrong. Please try again.', 'error');
+      if (run === state.run) { setBusy(false); $('routes').innerHTML = ''; setStatus(e.message || 'Something went wrong. Please try again.', 'error'); }
+    } finally {
+      if (run === state.run) btn.disabled = false;
+    }
+  }
+
+  // ------------------------------------------------- safety circle (contacts)
+  const CONTACT_KEY = 'safepath.contacts'; // old versions kept contacts on the device only
+  async function migrateOldContacts() {
+    try {
+      const old = JSON.parse(localStorage.getItem(CONTACT_KEY) || 'null');
+      if (!Array.isArray(old) || !old.length) return;
+      for (const c of old.slice(0, 5)) {
+        const p = SP.normalizePhone(c && c.phone);
+        if (c && c.name && SP.validPhone(p)) { try { await SP.api('POST', '/api/contacts', { name: c.name, phone: p }); } catch (_) { /* skip */ } }
+      }
+      localStorage.removeItem(CONTACT_KEY);
+    } catch (_) { /* nothing to migrate */ }
+  }
+  async function loadContacts() {
+    if (!SP.user) { state.contacts = []; renderContacts(); renderShareTargets(); return; }
+    try {
+      await migrateOldContacts();
+      state.contacts = (await SP.api('GET', '/api/contacts')).contacts || [];
+    } catch (_) { /* keep what we have */ }
+    renderContacts();
+    renderShareTargets();
+  }
+
+  function renderContacts() {
+    const ul = $('contact-list');
+    ul.innerHTML = '';
+    $('contact-form').hidden = !SP.user;
+    if (!SP.user) {
+      const li = el('li', 'muted small', 'Log in to save people who should get your live location and SOS alerts. ');
+      const b = el('button', 'small-button primary', 'Log in');
+      b.type = 'button';
+      b.addEventListener('click', () => SP.requireLogin('Log in to build your safety circle.'));
+      li.append(b);
+      ul.append(li);
+      return;
+    }
+    if (!state.contacts.length) ul.append(el('li', 'muted small', 'No one yet. Add Dad, Mum, a friend: anyone who should know you are safe.'));
+    state.contacts.forEach((c) => {
+      const li = el('li');
+      const info = el('div', 'contact-info');
+      info.append(el('strong', '', c.name), el('small', 'muted', '+91 ' + c.phone.slice(0, 5) + ' ' + c.phone.slice(5)));
+      const actions = el('div', 'contact-actions');
+      const share = el('button', 'small-button primary', 'Share live');
+      share.type = 'button';
+      share.title = 'Share your live location with ' + c.name;
+      share.addEventListener('click', () => shareLive(c));
+      const del = el('button', 'link-button', 'Remove');
+      del.type = 'button';
+      del.addEventListener('click', async () => {
+        try { await SP.api('DELETE', '/api/contacts/' + c.id); } catch (e) { setStatus(e.message, 'error'); return; }
+        state.contacts = state.contacts.filter((x) => x.id !== c.id);
+        renderContacts();
+        renderShareTargets();
+      });
+      actions.append(share, del);
+      li.append(info, actions);
+      ul.append(li);
+    });
+  }
+
+  async function addContact(e) {
+    e.preventDefault();
+    const err = $('contact-error');
+    err.hidden = true;
+    const name = $('contact-name').value.trim();
+    const phone = SP.normalizePhone($('contact-phone').value);
+    const problem = !name ? 'Enter a name.' : SP.phoneProblem(phone);
+    if (problem) { err.textContent = problem; err.hidden = false; return; }
+    if (state.contacts.length >= 5) { err.textContent = 'You can save up to 5 trusted contacts.'; err.hidden = false; return; }
+    try {
+      const d = await authed(() => SP.api('POST', '/api/contacts', { name, phone }), 'Log in to save contacts.');
+      state.contacts.push(d.contact);
+      $('contact-form').reset();
+      renderContacts();
+      renderShareTargets();
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+    }
+  }
+
+  function waLink(phone, text) { return `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`; }
+  function smsLink(phone, text) { return `sms:+91${phone}?body=${encodeURIComponent(text)}`; }
+  function shareMessage(url) {
+    const who = SP.user ? SP.user.name : 'I';
+    return `${who} is sharing a live journey with you on SafePath. Follow here: ${url}`;
+  }
+
+  // One row per contact with WhatsApp / SMS buttons, shown once a trip is live.
+  function renderShareTargets(hotId) {
+    const box = $('share-targets');
+    box.innerHTML = '';
+    if (!state.trip || !state.trip.active) return;
+    const text = shareMessage(trackUrl(state.trip.id));
+    if (!state.contacts.length) {
+      const p = el('p', 'muted small', 'You have no saved contacts yet. ');
+      const b = el('button', 'link-button', 'Add one in the Safety circle tab');
+      b.type = 'button';
+      b.addEventListener('click', () => showTab('circle'));
+      p.append(b);
+      box.append(p);
+      return;
+    }
+    state.contacts.forEach((c) => {
+      const row = el('div', 'share-target' + (c.id === hotId ? ' hot' : ''));
+      row.append(el('strong', '', c.name));
+      const acts = el('div', 'button-row');
+      acts.style.marginTop = '0';
+      const wa = el('a', 'small-button primary', 'WhatsApp');
+      wa.href = waLink(c.phone, text);
+      wa.target = '_blank';
+      wa.rel = 'noopener';
+      wa.addEventListener('click', () => SP.track('share_live', { via: 'whatsapp' }));
+      const sms = el('a', 'small-button', 'SMS');
+      sms.href = smsLink(c.phone, text);
+      sms.addEventListener('click', () => SP.track('share_live', { via: 'sms' }));
+      acts.append(wa, sms);
+      row.append(acts);
+      box.append(row);
+    });
+  }
+
+  // "Share live" on a contact: start a trip if none is running, then show that contact's send buttons.
+  async function shareLive(contact) {
+    if (!(state.trip && state.trip.active)) {
+      if (!(await startTrip({ standalone: !state.routes.length }))) return;
+    }
+    hideCalm(); // the person came here to send the link, so show the send buttons
+    showTab('ride');
+    $('trip-panel').hidden = false;
+    renderShareTargets(contact.id);
+    $('trip-panel').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  // --------------------------------------------------------------- carpool
+  function departTimestamp() {
+    const [h, m] = ($('travel-time').value || '12:00').split(':').map(Number);
+    const d = new Date();
+    d.setHours(h, m || 0, 0, 0);
+    if (d.getTime() < Date.now() - 5 * 60e3) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  function cpPlan() {
+    const r = state.routes[state.selected];
+    if (!r || !state.meta) return null;
+    const first = r.coords[0];
+    const last = r.coords[r.coords.length - 1];
+    return {
+      from: { name: state.meta.from, lat: first[0], lng: first[1] },
+      to: { name: state.meta.to, lat: last[0], lng: last[1] },
+      departAt: departTimestamp(),
+      route: decimate(r.coords, 120),
+      r,
+    };
+  }
+  function renderCpTrip() {
+    const p = $('cp-trip');
+    const plan = cpPlan();
+    p.hidden = false;
+    if (!plan) { p.textContent = 'No trip yet. Plan one on the Ride tab, then come back here.'; return; }
+    const day = new Date(plan.departAt).toDateString() === new Date().toDateString() ? 'today' : 'tomorrow';
+    p.textContent = `${plan.from.name} → ${plan.to.name} · ${day} ${fmtTime(plan.departAt)}`;
+  }
+
+  function rideCard(r, kind) {
+    const card = el('div', 'cp-card');
+    const head = el('div', 'row');
+    const title = el('h4', '', `${r.from.name || 'Start'} → ${r.to.name || 'Destination'}`);
+    head.append(title);
+    if (kind === 'match' && r.farePerPerson) head.append(el('span', 'cp-price', '≈ ₹' + r.farePerPerson));
+    card.append(head);
+    const when = new Date(r.departAt);
+    const dayLabel = when.toDateString() === new Date().toDateString() ? 'Today' : 'Tomorrow';
+    const meta = [`${dayLabel} ${fmtTime(r.departAt)}`];
+    if (kind === 'match') meta.push(`${r.timeDiffMin} min from your time`);
+    meta.push(`${r.seatsLeft} of ${r.seats} seats free`);
+    card.append(el('div', 'muted small', meta.join(' · ')));
+    const chips = el('div');
+    chips.style.margin = '6px 0';
+    if (r.womenOnly) chips.append(el('span', 'chip women', 'Women only'));
+    if (r.isOwner) chips.append(el('span', 'chip you', 'You are offering'));
+    else if (r.joined) chips.append(el('span', 'chip you', 'You joined'));
+    if (r.vehicle) chips.append(el('span', 'chip', r.vehicle.replace('_', ' ')));
+    if (chips.childNodes.length) card.append(chips);
+    if (!r.isOwner) card.append(el('div', 'small', 'Offered by ' + r.ownerName));
+    if (kind === 'match') card.append(el('div', 'muted small', `Pickup ${r.pickupDistM} m from your start · drop-off ${r.dropDistM} m from your destination`));
+    if (r.ownerPhone) {
+      const a = el('a', 'small', '📞 ' + r.ownerPhone);
+      a.href = 'tel:+91' + r.ownerPhone;
+      card.append(a);
+    }
+    if (r.isOwner && r.riders.length) {
+      const ul = el('ul', 'notes');
+      r.riders.forEach((rd) => ul.append(el('li', '', rd.name + (rd.phone ? ' · ' + rd.phone : '') + (rd.pickup ? ' · pickup ' + rd.pickup.name : ''))));
+      card.append(ul);
+    }
+    return card;
+  }
+
+  async function cpSearch() {
+    const out = $('cp-results');
+    out.innerHTML = '';
+    const plan = cpPlan();
+    if (!plan) { out.append(el('p', 'muted small', 'Plan a trip on the Ride tab first.')); return; }
+    const btn = $('cp-search-btn');
+    btn.disabled = true;
+    try {
+      const d = await authed(
+        () => SP.api('POST', '/api/carpool/search', { from: plan.from, to: plan.to, departAt: plan.departAt }),
+        'Log in to find and join shared rides.'
+      );
+      SP.track('carpool_view', { n: d.matches.length });
+      if (!d.matches.length) {
+        out.append(el('p', 'muted small', 'No one is going your way at this time yet. Offer your own seats below, or try a different time.'));
+      }
+      d.matches.forEach((m) => {
+        const card = rideCard(m, 'match');
+        const join = el('button', 'small-button primary', 'Request to join');
+        join.type = 'button';
+        join.style.marginTop = '8px';
+        join.addEventListener('click', async () => {
+          join.disabled = true;
+          try {
+            await SP.api('POST', `/api/carpool/${m.id}/join`, { pickup: plan.from, sharePhone: $('cp-join-phone').checked });
+            setStatus('You joined the ride. Check "My shared rides" for details.', '');
+            await cpSearch();
+            await loadMine();
+          } catch (e) { setStatus(e.message, 'error'); join.disabled = false; }
+        });
+        card.append(join);
+        out.append(card);
+      });
+    } catch (e) {
+      if (e.status !== 401) out.append(el('p', 'field-error', e.message));
     } finally {
       btn.disabled = false;
     }
   }
 
-  // -------------------------------------------------------- trusted contacts
-  const CONTACT_KEY = 'safepath.contacts';
-  function getContacts() {
-    try { return JSON.parse(localStorage.getItem(CONTACT_KEY)) || []; } catch (_) { return []; }
-  }
-  function saveContacts(list) {
-    try { localStorage.setItem(CONTACT_KEY, JSON.stringify(list)); } catch (_) {}
-  }
-  function renderContacts() {
-    const list = getContacts();
-    const ul = $('contact-list');
-    ul.innerHTML = '';
-    if (!list.length) {
-      const li = document.createElement('li');
-      li.className = 'muted small';
-      li.textContent = 'No contacts yet. Add someone who should be alerted.';
-      ul.append(li);
-    }
-    list.forEach((c, i) => {
-      const li = document.createElement('li');
-      const label = document.createElement('span');
-      label.textContent = `${c.name} · ${c.phone}`;
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'link-button';
-      del.textContent = 'Remove';
-      del.addEventListener('click', () => {
-        const l = getContacts();
-        l.splice(i, 1);
-        saveContacts(l);
-        renderContacts();
+  async function loadMine() {
+    const box = $('cp-mine');
+    box.innerHTML = '';
+    if (!SP.user) { box.append(el('p', 'muted small', 'Log in to see your shared rides.')); return; }
+    try {
+      const d = await SP.api('GET', '/api/carpool/mine');
+      if (!d.rides.length) box.append(el('p', 'muted small', 'Nothing yet.'));
+      d.rides.forEach((r) => {
+        const card = rideCard(r, 'mine');
+        const btn = el('button', 'small-button ghost', r.isOwner ? 'Cancel this ride' : 'Leave this ride');
+        btn.type = 'button';
+        btn.style.marginTop = '8px';
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try { await SP.api('POST', `/api/carpool/${r.id}/${r.isOwner ? 'cancel' : 'leave'}`, {}); await loadMine(); }
+          catch (e) { setStatus(e.message, 'error'); btn.disabled = false; }
+        });
+        card.append(btn);
+        box.append(card);
       });
-      li.append(label, del);
-      ul.append(li);
+    } catch (_) { box.append(el('p', 'muted small', 'Could not load your rides.')); }
+  }
+
+  async function offerRide(e) {
+    e.preventDefault();
+    const plan = cpPlan();
+    if (!plan) { setStatus('Plan a trip on the Ride tab first, then offer your seats.', 'warn'); showTab('ride'); return; }
+    const fares = state.fares && state.fares[state.selected];
+    const f = fares && fares.find((x) => x.id === state.vehicle);
+    if (!f || f.id === 'bike') {
+      setStatus('Carpooling is available for auto and cab rides only. Plan a ride, choose Auto or a Cab, then offer your seats.', 'warn');
+      showTab('ride');
+      return;
+    }
+    try {
+      await authed(
+        () => SP.api('POST', '/api/carpool', {
+          from: plan.from, to: plan.to, route: plan.route, departAt: plan.departAt,
+          seats: Number($('cp-seats').value), womenOnly: $('cp-women').checked, sharePhone: $('cp-phone').checked,
+          vehicle: f ? f.id : '', fareTotal: f ? f.typical : 0,
+        }),
+        'Log in to offer seats.'
+      );
+      SP.track('carpool_post');
+      setStatus('Your ride is posted. Matching riders can now find it.', '');
+      await loadMine();
+    } catch (ex) { setStatus(ex.message, 'error'); }
+  }
+
+  // ---------------------------------------------------------------- tabs
+  function showTab(name) {
+    document.querySelectorAll('.tab').forEach((t) => {
+      const on = t.dataset.tab === name;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', String(on));
     });
+    ['ride', 'carpool', 'circle'].forEach((n) => { $('pane-' + n).hidden = n !== name; });
+    if (name === 'carpool') { renderCpTrip(); loadMine(); }
+    if (name === 'circle') loadContacts();
   }
 
   // ------------------------------------------------------------- live trip
@@ -917,19 +1349,32 @@
     $('trip-active').hidden = !active;
     $('trip-info').textContent = text;
     $('trip-badge').textContent = badge;
+    $('trip-badge').classList.toggle('live', active);
   }
 
-  async function startTrip() {
+  async function startTrip(opts) {
     if (state.trip && state.trip.active) return true;
+    const standalone = Boolean(opts && opts.standalone);
     const r = state.routes[state.selected];
-    if (!r) return false;
+    if (!standalone && !r) return false;
+    if (!(await SP.requireLogin('Log in so only you can start a live link, and your contacts can follow it.'))) return false;
+    const vehicle = !standalone && state.meta && state.meta.mode === 'drive'
+      ? { type: state.vehicle || '', number: $('veh-number').value, driver: $('veh-driver').value }
+      : undefined;
     try {
       const out = await postJson('/api/trips', {
-        from: state.meta.from, to: state.meta.to, route: decimate(r.coords, 300),
+        from: standalone ? 'My live location' : state.meta.from,
+        to: standalone ? '' : state.meta.to,
+        route: standalone ? [] : decimate(r.coords, 300),
+        vehicle,
       });
-      state.trip = { id: out.id, token: out.token, active: true, watchId: null, lastPost: 0 };
+      // the trip remembers its own route, so planning other journeys never disturbs a live one
+      state.trip = { id: out.id, token: out.token, active: true, watchId: null, lastPost: 0, route: standalone ? null : r.coords, armed: false };
       $('share-link').value = trackUrl(out.id);
-      setTripUi(true, 'Your trusted contacts can follow this link. Location is shared only while the journey is active.', 'Live');
+      $('trip-panel').hidden = false;
+      setTripUi(true, 'Only people you send the link to can follow this. Location is shared only while the journey is active.', 'Live');
+      renderShareTargets();
+      showCalm();
       if (navigator.geolocation && !state.sim) {
         state.trip.watchId = navigator.geolocation.watchPosition(
           (p) => onPosition(p.coords.latitude, p.coords.longitude, false),
@@ -968,9 +1413,16 @@
 
   function checkDeviation(lat, lng) {
     const dev = state.deviation;
-    const route = state.routes[state.selected];
+    const route = state.trip && state.trip.active && state.trip.route ? { coords: state.trip.route } : null;
     if (!route || dev.shown || Date.now() < dev.cooldownUntil) return;
     const d = distanceToRoute([lat, lng], route.coords);
+    // Route watch starts only once the person has actually joined the route, so being far away
+    // (for example testing from home) never raises a false alarm or an automatic SOS.
+    if (!state.trip.armed) {
+      if (d > 400) return;
+      state.trip.armed = true;
+      renderCalm();
+    }
     dev.strikes = d > 250 ? dev.strikes + 1 : 0;
     if (dev.strikes >= 2) showDeviationAlert();
   }
@@ -1004,7 +1456,34 @@
     trip.active = false;
     hideDeviationAlert(0);
     try { await postJson(`/api/trips/${trip.id}/end`, { token: trip.token }); } catch (_) {}
-    setTripUi(false, "Journey ended. Glad you arrived. Sharing has stopped.", 'Ended');
+    setTripUi(false, "Journey ended. Glad you arrived. Sharing has stopped. It is saved in your profile.", 'Ended');
+    renderShareTargets();
+    hideCalm();
+    SP.toast('Trip completed and saved to your profile');
+  }
+
+  // ------------------------------------------------- calm "journey mode" screen
+  function renderCalm() {
+    const t = state.trip;
+    if (!t || !t.active) return;
+    const n = state.contacts.length;
+    $('calm-share').textContent = n
+      ? `📍 Your live location is shared with ${n} ${n === 1 ? 'person' : 'people'} you trust`
+      : '📍 Live link ready. Add people to your safety circle to send it to them';
+    $('calm-watch').textContent = !t.route
+      ? '👀 Live location sharing is on'
+      : t.armed
+        ? '👀 Route watch is on: we will check in if you drift off your route'
+        : '👀 Route watch starts as soon as you are on your route';
+  }
+  function showCalm() {
+    renderCalm();
+    $('calm').hidden = false;
+    document.body.classList.add('calm-open');
+  }
+  function hideCalm() {
+    $('calm').hidden = true;
+    document.body.classList.remove('calm-open');
   }
 
   // ------------------------------------------------------------------- SOS
@@ -1041,16 +1520,15 @@
       : 'Could not get your location. Tell your contacts where you are.';
     const box = $('sos-contacts');
     box.innerHTML = '';
-    const contacts = getContacts();
+    const contacts = state.contacts;
     if (!contacts.length) {
       const p = document.createElement('p');
       p.className = 'small muted';
-      p.textContent = 'No trusted contacts saved. Use "Share via other apps" or call 112.';
+      p.textContent = 'No one in your safety circle yet. Use "Share via other apps" or call 112.';
       box.append(p);
     }
     contacts.forEach((c) => {
-      let digits = c.phone.replace(/\D/g, '');
-      if (digits.length === 10) digits = '91' + digits;
+      const digits = '91' + c.phone;
       const row = document.createElement('div');
       row.className = 'button-row wrap';
       const wa = document.createElement('a');
@@ -1061,7 +1539,7 @@
       wa.textContent = `WhatsApp ${c.name}`;
       const sms = document.createElement('a');
       sms.className = 'small-button';
-      sms.href = `sms:${c.phone.replace(/[^\d+]/g, '')}?body=${encodeURIComponent(lastSosMessage)}`;
+      sms.href = smsLink(c.phone, lastSosMessage);
       sms.textContent = 'SMS';
       row.append(wa, sms);
       box.append(row);
@@ -1075,7 +1553,7 @@
     if (state.sim) { clearInterval(state.sim); state.sim = null; }
   }
   async function simulate(deviate) {
-    const route = state.routes[state.selected];
+    const route = state.trip && state.trip.active && state.trip.route ? { coords: state.trip.route } : state.routes[state.selected];
     if (!route) { setStatus('Find routes first.', 'error'); return; }
     stopSim();
     if (!(await startTrip())) return;
@@ -1115,15 +1593,15 @@
   async function submitReport() {
     if (!state.reportPos) { $('report-pos').textContent = 'Tap the map to choose a spot first.'; return; }
     try {
-      await postJson('/api/reports', {
+      await authed(() => postJson('/api/reports', {
         lat: state.reportPos.lat, lng: state.reportPos.lng,
         category: $('report-category').value, note: $('report-note').value,
-      });
+      }), 'Log in to report a spot.');
       setReportMode(false);
       await loadReports();
       if (state.rawRoutes.length) {
         await scoreRoutes();
-        drawRoutes();
+        drawRoutes(false);
         renderCards();
         loadInsight();
         setStatus('Thanks. Your report is included and scores were updated.', '');
@@ -1142,6 +1620,15 @@
     attachAutocomplete($('start'), 'start');
     attachAutocomplete($('destination'), 'end');
 
+    document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => showTab(t.dataset.tab)));
+    document.querySelectorAll('.seg').forEach((s) =>
+      s.addEventListener('click', () => {
+        $('mode').value = s.dataset.mode;
+        document.querySelectorAll('.seg').forEach((x) => x.classList.toggle('active', x === s));
+        $('find-btn').textContent = s.dataset.mode === 'drive' ? 'See routes & prices' : 'Find safer routes';
+      })
+    );
+
     $('use-location').addEventListener('click', useCurrentLocation);
     $('pin-start').addEventListener('click', () => startPin('start'));
     $('pin-end').addEventListener('click', () => startPin('end'));
@@ -1154,20 +1641,39 @@
       findRoutes(null, { sample: true });
     });
 
-    $('trip-start').addEventListener('click', startTrip);
+    $('trip-start').addEventListener('click', () => startTrip());
+    $('calm-open').addEventListener('click', showCalm);
+    $('calm-hide').addEventListener('click', hideCalm);
+    $('calm-send').addEventListener('click', () => {
+      hideCalm();
+      showTab('ride');
+      renderShareTargets();
+      $('share-targets').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    $('calm-end').addEventListener('click', endTrip);
+    $('calm-sos').addEventListener('click', () => { hideCalm(); triggerSOS('manual'); });
+    ['uber', 'ola', 'rapido'].forEach((app) => $('book-' + app).addEventListener('click', () => SP.track('book_click', { app })));
+    $('book-copy').addEventListener('click', async () => {
+      const m = state.meta;
+      if (!m) return;
+      const text = `Pickup: ${m.from}\nDrop: ${m.to}`;
+      try { await navigator.clipboard.writeText(text); SP.toast('Pickup and drop copied'); }
+      catch (_) { setStatus(text.replace('\n', ' · '), ''); }
+    });
     $('arrived-btn').addEventListener('click', endTrip);
     $('copy-link').addEventListener('click', async () => {
-      const el = $('share-link');
-      try { await navigator.clipboard.writeText(el.value); $('copy-link').textContent = 'Copied'; }
-      catch (_) { el.select(); document.execCommand('copy'); $('copy-link').textContent = 'Copied'; }
+      const input = $('share-link');
+      try { await navigator.clipboard.writeText(input.value); $('copy-link').textContent = 'Copied'; }
+      catch (_) { input.select(); document.execCommand('copy'); $('copy-link').textContent = 'Copied'; }
       setTimeout(() => ($('copy-link').textContent = 'Copy'), 1500);
     });
     $('share-btn').addEventListener('click', () => {
       const url = $('share-link').value;
-      const text = 'Follow my live journey on SafePath: ' + url;
+      const text = shareMessage(url);
       if (navigator.share) navigator.share({ title: 'My SafePath journey', text, url }).catch(() => {});
       else window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
     });
+    $('veh-number').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9 -]/g, ''); });
 
     $('sim-walk').addEventListener('click', () => simulate(false));
     $('sim-deviate').addEventListener('click', () => simulate(true));
@@ -1186,30 +1692,32 @@
       else window.open('https://wa.me/?text=' + encodeURIComponent(lastSosMessage), '_blank', 'noopener');
     });
 
-    $('contact-form').addEventListener('submit', (e) => {
-      e.preventDefault();
-      const name = $('contact-name').value.trim();
-      const phone = $('contact-phone').value.trim();
-      if (!name || !phone) return;
-      const list = getContacts();
-      if (list.length >= 5) { setStatus('You can save up to 5 trusted contacts.', 'warn'); return; }
-      list.push({ name, phone });
-      saveContacts(list);
-      $('contact-form').reset();
-      renderContacts();
-    });
+    SP.bindPhone($('contact-phone'), () => { $('contact-error').hidden = true; });
+    $('contact-form').addEventListener('submit', addContact);
 
-    $('report-btn').addEventListener('click', () => setReportMode(!state.reportMode));
+    $('cp-search-btn').addEventListener('click', cpSearch);
+    $('cp-offer-form').addEventListener('submit', offerRide);
+
+    $('report-btn').addEventListener('click', async () => {
+      if (state.reportMode) { setReportMode(false); return; }
+      if (await SP.requireLogin('Log in to report a spot. Accounts keep reports trustworthy.')) setReportMode(true);
+    });
     $('report-cancel').addEventListener('click', () => setReportMode(false));
     $('report-submit').addEventListener('click', submitReport);
 
+    // people, rides and contacts depend on who is logged in
+    SP.onUser((u) => {
+      $('cp-women-wrap').hidden = !(u && u.isWoman);
+      if (!u) { $('cp-women').checked = false; state.contacts = []; }
+      renderContacts();
+      loadContacts();
+      if (!$('pane-carpool').hidden) loadMine();
+    });
     renderContacts();
+    renderCpTrip();
+    if (location.hash === '#circle') showTab('circle');
+    SP.track('app_open');
   }
-
-  // Navigate to journey planner (used by the "Get Started" button)
-  window.showDemo = function () {
-    $('journey').scrollIntoView({ behavior: 'smooth' });
-  };
 
   init();
   console.log('SafePath frontend loaded.');

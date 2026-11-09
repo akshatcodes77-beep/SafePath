@@ -1,63 +1,111 @@
-# SafePath (CoNSTruct 2.0 MVP)
+# SafePath
 
-Safety-scored routes, live trip sharing and one-tap SOS for women travelling alone.
+Women-first travel safety: safety-scored routes (green = safest, orange = next, red = least safe), bike / auto / cab fare estimates, carpooling for autos and cabs, live location sharing with your safety circle, SOS, and community reports.
+Built for CoNSTruct 2.0 (team PAN MAN). Zero npm dependencies: `npm start` is all you need.
 
-## Run it (Replit or your laptop)
+## What is inside
 
-Needs Node 18+. **No `npm install` is required** (there are no dependencies).
-
-```
-npm start
-```
-
-The server listens on `process.env.PORT` (Replit sets this) or `3000`, on `0.0.0.0`.
-On Replit press **Run**, then open the Webview/Preview.
-
-### Replit setup checklist
-1. Create a Node.js Repl (or import the GitHub repo).
-2. Make sure `.replit`, `package.json`, `server.js`, `lib/` and `public/` are all in the Repl root.
-3. Press **Run**.
-4. Optional: for real Claude advice, open **Tools -> Secrets** and add `ANTHROPIC_API_KEY`.
-   Without it SafePath uses a rule-based explanation, so the demo never breaks.
-   Never paste the key into code or commit it to GitHub.
-5. Deploy (Publish) when ready and use that link for the milestone form.
-
-## What works today
-| Feature | How |
+| Feature | How it works |
 |---|---|
-| Route alternatives on a map | Any place in India. OpenStreetMap routing (walk or auto/cab) through our server, Leaflet map with standard OSM tiles (no API key) |
-| Safety score per route (0-100) | `lib/scoring.js`: time of day, main-road share, community reports, trip length. Transparent breakdown, never a guarantee |
-| AI advice | Claude API (`lib/insights.js`) with automatic rule-based fallback |
-| Place suggestions | Uber-style type-ahead (Photon, backup Nominatim): ranked near you, with place type icons, keyboard support, recent places and a "Use my current location" option |
-| Pin on map | Tap the pin button, then tap the map, to set a start or destination when search can't find it |
-| Help points | Police, hospitals, pharmacies, fuel stations and shops within 250 m of each route (OpenStreetMap Overpass) feed the score and show on the map |
-| Open in Google Maps | One tap opens the selected route in Google Maps (no API key needed) |
-| Community reports | Tap the map to report poorly lit / isolated / harassment / feels-safe spots. Reports change scores for nearby routes and fade over time |
-| Live journey sharing | Share a link; trusted contacts see location, route and status on `/track.html` |
-| Auto alert if you leave the route | 250 m off-route for two updates -> "Are you OK?" -> automatic SOS after 30 s |
-| SOS | Floating button: call 112 / 1091, pre-filled WhatsApp/SMS to trusted contacts with location + live link |
-| Demo tools | "Simulate walk" and "Simulate off-route" so judges can see tracking without walking |
+| Landing page + dark mode | `/` is the landing page with separate Log in / Sign up (both by phone number). After login you land in the app at `/app.html`; logged-out visitors are sent back to `/`. The moon / sun button switches dark mode (remembered). |
+| Profile + remember me | `/profile.html`: edit name, email, city, set an optional password (scrypt-hashed), see your activity. Login lasts 30 days on a device (HttpOnly cookie; the session is stored in the database, so it survives server restarts). |
+| Accounts | Phone number + one-time code (OTP). No passwords. Sessions are HttpOnly cookies, stored hashed. |
+| Bot protection | Honeypot, timing, proof-of-work, rate limits, optional Cloudflare Turnstile (see below). |
+| Database | Every user, contact, trip, carpool ride, report and event is stored. SQLite file by default, **Supabase (hosted Postgres)** when you add two secrets. |
+| Route safety | Heuristic 0-100 score (daylight, main roads, detour, help points, reports). Ranked: safest green, next orange, last red. |
+| Book in your app | Under the prices: Uber (opens with pickup and drop filled in), Ola and Rapido open their sites. SafePath never takes the booking; you book there, then tap Start safe trip so family can follow. |
+| Prices | Bike / Auto / Cab Mini / Cab Sedan estimates under every route (distance, time, rush hour / night). **Estimates, not bookings.** |
+| Carpool | Auto and cab rides only. Matches same direction, both ends within 800 m of the route, leaving within 45 min, free seat. Women-only rides for members who self-declare. |
+| Journey mode | Starting a trip opens a calm "Relax, we are here" screen (breathing animation, live-share status, SOS). Route watch only arms once you are actually on your route, so no false alarms. Finished trips are saved to your profile with distance and history. |
+| Safety circle | Contacts saved in the database. "Share live" starts a private trip link and opens WhatsApp / SMS pre-filled. |
+| Speed | Both places searched at once; routes and detours requested in parallel; **routes and prices appear first**, police / pharmacy scoring refines in the background; results cached 10 min (changing only the time is instant). |
 
-## Honest limits (say these in the pitch, judges like it)
-- The score is a **heuristic**, not yet the LightGBM + Mapillary model from the deck. `scoreRoutes()` in `lib/scoring.js` is the seam where that model plugs in.
-- Browsers cannot send SMS/WhatsApp silently. The MVP opens a pre-filled message. Fully automatic alerts need Twilio / WhatsApp Business API.
-- Trips and tracking live in server memory (cleared on restart). Reports are saved to `data/reports.json`.
-- Walking companions and a verified-reports pipeline are roadmap items.
-- Free public map/routing services are used, fine for a demo, not for production traffic.
+## Run it
 
-## Project layout
 ```
-server.js          HTTP server + API (no dependencies)
-lib/providers.js   place search, routing and help-point lookups with provider fallback
-lib/scoring.js     safety scoring engine
-lib/insights.js    Claude advice + fallback
-public/            index.html, script.js, style.css, track.html
-test/run.js        npm test (32 checks)
+npm start          # http://localhost:3000
+npm test           # 58 backend tests
 ```
 
-## Demo script (2 minutes)
-1. Click **Try a sample journey (Pune)** at 10 PM and look at the three routes.
-2. Change travel time to 1 PM: scores rise. Explain why.
-3. Add a trusted contact, tap **+ Report a spot** on a route, submit: the score drops live.
-4. **Start journey**, open the share link in a second tab, run **Simulate off-route**.
-5. Let the alert count down or press **Send SOS now**: second tab turns red.
+On Replit press Run. After changing code: Stop, Run.
+
+## Secrets (Replit: Tools > Secrets)
+
+| Secret | What for | Needed? |
+|---|---|---|
+| `ADMIN_KEY` | opens `/admin` (accounts, usage, CSV export). Pick a long random value. | recommended |
+| `SESSION_SECRET` | signs login codes; any long random string | recommended |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` | store everything in your Supabase project | optional |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM` (or `TWILIO_MESSAGING_SERVICE_SID`) | send real SMS codes | optional |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET` | Cloudflare captcha | optional |
+| `ANTHROPIC_API_KEY` | AI advice text (otherwise rule-based) | optional |
+| `OTP_MODE=demo` | force demo codes even if Twilio keys exist | optional |
+
+Without Twilio keys the app runs in **demo mode**: the login code is shown on screen, labelled "Demo mode", and the nav bar shows a "Demo mode" pill. This is for judges and testing. It is never presented as real SMS.
+
+## Supabase (real hosted database)
+
+1. supabase.com > your project > **SQL Editor** > run:
+```sql
+create table if not exists docs (
+  coll text not null,
+  id text not null,
+  data jsonb not null,
+  updated_at bigint not null,
+  primary key (coll, id)
+);
+alter table docs enable row level security;  -- no policies: the public key can read nothing
+```
+2. Project Settings > API: copy the **Project URL** and the **service_role** key.
+3. Replit Secrets: `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`. Keep the service key secret: never put it in code or the browser.
+4. Run. The console prints `Supabase connected: N records loaded.` and `/api/health` shows `"database":"supabase"`.
+
+Reads are served from memory; every change is written to Supabase in small batches (retried if the network drops). If Supabase is unreachable at start, the app falls back to the local database and says so.
+Local engine: SQLite needs Node 22.13+; on older Node a JSON file is used automatically (`/api/health` tells you which). On Replit's published (autoscale) apps local files may reset on redeploy, which is why Supabase is recommended for the live demo.
+
+## How SafePath stops bots (for the judges)
+
+```
+REQUEST CODE (phone number entered)
+ 1. HONEYPOT    hidden field "website"; humans never see it. Filled -> reject.
+ 2. TIMING      form sent < 1.2 s after it opened -> reject.
+ 3. PROOF OF WORK
+      server -> random salt + difficulty (16 bits)
+      browser: find nonce where SHA256(salt:nonce) starts with 16 zero bits (~65k tries)
+      server : verifies with ONE hash. Each puzzle works once, expires in 5 min.
+      A phone solves it in a blink; a bot firing thousands of requests pays for each.
+ 4. RATE LIMITS per IP, 3 codes / 10 min per phone number, 30 s resend wait.
+ 5. (optional) Cloudflare Turnstile token verified server-side.
+VERIFY CODE
+ 6. Code = 6 random digits, stored only as a keyed hash (HMAC), expires in 5 min,
+    one use, destroyed after 5 wrong tries.
+ 7. New number -> short-lived signed ticket -> name step -> account created.
+ 8. Session = random 256-bit token in an HttpOnly cookie; server stores only its hash.
+ 9. API calls must be JSON (blocks cross-site form posts).
+```
+
+Phone numbers: exactly 10 digits starting 6-9 (the input strips everything else and understands pasted `+91 98765 43210`); validated again on the server.
+
+## Honest limits
+
+* Fares are estimates from a formula. SafePath does not dispatch drivers or take payments.
+* Carpool is member-to-member matching; women-only is self-declared. Meet in public places.
+* Real SMS needs a provider. Twilio trial accounts only text verified numbers, and sending to India needs DLT registration for production.
+* Safety scores are a heuristic. The trained model (LightGBM / street imagery) from the proposal is future work.
+* Map data is OpenStreetMap; coverage varies.
+
+## Layout
+
+```
+start.js            entry point (connects Supabase first if configured)
+server.js           HTTP API + static files
+lib/db.js           document store (memory + SQLite / JSON / Supabase)
+lib/supabase.js     Supabase REST store
+lib/auth.js         OTP login, bot checks, sessions
+lib/rides.js        fare estimates + carpool matching
+lib/scoring.js      route safety score
+lib/providers.js    geocoding / routing / help points (OpenStreetMap services)
+lib/insights.js     AI advice (Claude) with rule-based fallback
+public/             index.html, style.css, auth.js, script.js, track.html, admin.html
+test/run.js         backend tests
+```

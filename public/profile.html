@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SafePath | Your profile</title>
+    <meta name="theme-color" content="#000000">
+    <meta name="robots" content="noindex">
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body data-page="profile">
+    <header class="navbar">
+        <a href="/app.html" class="logo">SafePath</a>
+        <div class="nav-right">
+            <button type="button" id="theme-btn" class="theme-btn" aria-label="Switch to dark mode"></button>
+            <a href="/app.html" class="nav-button">Back to app</a>
+        </div>
+    </header>
+
+    <main class="profile-wrap">
+        <section class="profile-head enter-1">
+            <div class="avatar-lg" id="p-avatar">?</div>
+            <div>
+                <h1 id="p-name">Your profile</h1>
+                <p class="muted" id="p-phone"></p>
+                <p class="muted small" id="p-since"></p>
+            </div>
+        </section>
+
+        <section class="stat-grid profile-stats enter-2" aria-label="Your activity">
+            <div class="stat"><b data-count id="s-trips">0</b><span>Trips completed</span></div>
+            <div class="stat"><b data-count id="s-km">0</b><span>Km travelled safely</span></div>
+            <div class="stat"><b data-count id="s-rides">0</b><span>Shared rides</span></div>
+            <div class="stat"><b data-count id="s-contacts">0</b><span>Safety circle</span></div>
+        </section>
+
+        <p class="remember enter-2">✓ SafePath remembers you on this device for 30 days. Next time you open the site you go straight to the app, with no code needed.</p>
+
+        <section class="panel-card enter-3">
+            <div class="insight-head"><strong>Your journeys</strong><span class="badge" id="t-badge">Latest 10</span></div>
+            <ul id="p-trips" class="trip-list"><li class="muted small">No journeys yet. Plan one and tap Start safe trip.</li></ul>
+        </section>
+
+        <form id="p-form" class="panel-card enter-3" novalidate autocomplete="off">
+            <div class="insight-head"><strong>Your details</strong><span class="badge" id="p-saved" hidden>Saved ✓</span></div>
+            <label for="p-fname" class="field-label">Name</label>
+            <input id="p-fname" type="text" maxlength="40" required class="bordered">
+            <label for="p-email" class="field-label">Email <span class="muted">(optional)</span></label>
+            <input id="p-email" type="text" inputmode="email" maxlength="120" placeholder="you@example.com" class="bordered">
+            <label for="p-city" class="field-label">City <span class="muted">(optional)</span></label>
+            <input id="p-city" type="text" maxlength="40" placeholder="Pune" class="bordered">
+            <label class="check"><input type="checkbox" id="p-woman"> I identify as a woman <span class="muted">(lets me join and offer women-only shared rides)</span></label>
+            <p class="muted small">Mobile number <strong id="p-phone2"></strong> is your login and can't be changed here.</p>
+            <p id="p-err" class="field-error" hidden></p>
+            <button type="submit" class="primary-button">Save changes</button>
+        </form>
+
+        <form id="pw-form" class="panel-card enter-3" novalidate autocomplete="off">
+            <div class="insight-head"><strong>Password</strong><span class="badge" id="pw-badge">Not set</span></div>
+            <p class="muted small">Optional. With a password you can log in without waiting for a code. The code always works too. Your password is stored only as a salted hash.</p>
+            <div id="pw-current-wrap" hidden>
+                <label for="pw-current" class="field-label">Current password</label>
+                <input id="pw-current" type="password" autocomplete="current-password" class="bordered">
+            </div>
+            <label for="pw-new" class="field-label">New password <span class="muted">(8+ characters)</span></label>
+            <input id="pw-new" type="password" autocomplete="new-password" maxlength="100" class="bordered">
+            <p id="pw-msg" class="field-error" hidden></p>
+            <button type="submit" class="secondary-button wide" id="pw-btn">Set password</button>
+        </form>
+
+        <section class="panel-card enter-4">
+            <div class="insight-head"><strong>Shortcuts</strong></div>
+            <div class="button-row wrap">
+                <a class="small-button" href="/app.html">Plan a ride</a>
+                <button type="button" class="small-button" id="go-circle">Manage safety circle</button>
+                <button type="button" class="small-button ghost" id="p-logout">Log out</button>
+            </div>
+        </section>
+    </main>
+
+    <div id="toast" class="toast" hidden role="status"></div>
+    <script src="auth.js"></script>
+    <script src="profile.js"></script>
+</body>
+</html>

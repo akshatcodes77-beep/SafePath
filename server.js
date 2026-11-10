@@ -17,7 +17,7 @@ const { scoreRoutes, REPORT_CATEGORIES } = require('./lib/scoring');
 const { getInsight } = require('./lib/insights');
 const providers = require('./lib/providers');
 const { createDb } = require('./lib/db');
-const { createAuth, HttpError, validPhone, cleanName, sha256hex } = require('./lib/auth');
+const { createAuth, twilioSend, HttpError, validPhone, cleanName, sha256hex } = require('./lib/auth');
 const { estimateFares, matchOffers } = require('./lib/rides');
 const { rateLimited } = require('./lib/ratelimit');
 
@@ -53,7 +53,7 @@ let reports = db.find('reports').sort((a, b) => a.createdAt - b.createdAt);
 
 const trips = new Map(); // live trips: positions stay in memory, the rest is saved to the database
 for (const t of db.find('trips', (x) => (x.status === 'active' || x.status === 'sos') && Date.now() - (x.lastUpdate || x.startedAt) < 12 * 3600e3)) {
-  trips.set(t.id, { ...t, positions: t.lastPos ? [t.lastPos] : [] });
+  trips.set(t.id, { ...t, rehydrated: true, positions: t.lastPos ? [t.lastPos] : [] });
 }
 function saveTrip(t) {
   const { positions, ...doc } = t;
@@ -67,6 +67,55 @@ setInterval(() => {
     if ((t.status === 'ended' && now - t.endedAt > 2 * 3600e3) || idle > 12 * 3600e3) trips.delete(id);
   }
 }, 10 * 60e3).unref();
+
+// ------------------------------------------- lost-contact watch (dead-man's switch)
+// A live trip must check in (location or heartbeat). If it goes silent for LOST_CONTACT_MIN
+// minutes the SERVER raises an SOS and messages the person's safety circle by itself.
+const LOST_MS = (Number(process.env.LOST_CONTACT_MIN) || 8) * 60e3;
+const smsReady = () => Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && (process.env.TWILIO_FROM || process.env.TWILIO_MESSAGING_SERVICE_SID));
+let sendAlertSms = twilioSend; // replaceable in tests
+const bootAt = Date.now();
+const PUBLIC_URL = () => (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+
+async function notifyCircle(trip, reason) {
+  const user = db.get('users', trip.userId);
+  const contacts = db.find('contacts', (c) => c.userId === trip.userId);
+  const who = (user && user.name) || 'Your contact';
+  const link = `${PUBLIC_URL()}/track.html?id=${trip.id}`;
+  const msg = reason === 'lost'
+    ? `SafePath ALERT: we lost contact with ${who} on their journey ${trip.lastPos ? 'about ' + Math.round((Date.now() - trip.lastUpdate) / 60000) + ' min ago' : ''}. Last known location: ${link} . If you cannot reach them, call 112.`
+    : `SafePath SOS: ${who} pressed SOS on their journey. Live location: ${link} . Please call them, or 112.`;
+  const sent = [];
+  for (const c of contacts) {
+    let status = 'logged';
+    if (smsReady() || sendAlertSms !== twilioSend) {
+      try { await sendAlertSms(c.phone, msg); status = 'sms_sent'; } catch (e) { status = 'sms_failed'; }
+    }
+    sent.push({ name: c.name, phone: String(c.phone).slice(-4).padStart(10, '*'), status });
+  }
+  const rec = db.insert('alerts', { tripId: trip.id, userId: trip.userId, reason, at: Date.now(), contacts: sent, message: msg });
+  return rec;
+}
+
+async function sweepTrips(now = Date.now(), lostMs = LOST_MS) {
+  const fired = [];
+  for (const t of trips.values()) {
+    if (t.status !== 'active' || t.autoSos) continue;
+    const quiet = now - Math.max(t.lastUpdate || 0, t.lastSeen || 0, t.startedAt || 0);
+    if (quiet < lostMs) continue;
+    // after a server restart, give phones time to check in again before judging them
+    if (t.rehydrated && !t.lastSeen && now - bootAt < lostMs) continue;
+    t.autoSos = true;
+    t.status = 'sos';
+    t.sos = { t: now, reason: 'auto: lost contact', lat: t.lastPos ? t.lastPos.lat : null, lng: t.lastPos ? t.lastPos.lng : null };
+    saveTrip(t);
+    logEvent('sos', t.userId, null, { reason: 'lost_contact' });
+    try { await notifyCircle(t, 'lost'); } catch (e) { console.error('alert failed', e.message); }
+    fired.push(t.id);
+  }
+  return fired;
+}
+setInterval(() => { sweepTrips().catch(() => {}); }, 30e3).unref();
 
 // -------------------------------------------------------------------- events
 const CLIENT_EVENTS = new Set(['app_open', 'search', 'route_selected', 'ride_selected', 'share_live', 'carpool_view']);
@@ -256,6 +305,7 @@ function computeStats() {
       tripsStarted: events.trip_start || 0,
       tripsEnded,
       tripsWithSos: tripsSos,
+      lostContactAlerts: db.count('alerts'),
       sosEvents: events.sos || 0,
       reports: db.count('reports'),
       trustedContacts: db.count('contacts'),
@@ -674,7 +724,7 @@ async function handleApi(req, res, url) {
     return send(res, 201, { id, token });
   }
 
-  const m = pathname.match(/^\/api\/trips\/([a-f0-9]{12})(?:\/(location|sos|end))?$/);
+  const m = pathname.match(/^\/api\/trips\/([a-f0-9]{12})(?:\/(location|heartbeat|sos|end))?$/);
   if (m) {
     const trip = trips.get(m[1]);
     if (!trip) {
@@ -697,6 +747,11 @@ async function handleApi(req, res, url) {
       const b = await readJson(req);
       if (typeof b.token !== 'string' || !safeEq(sha256hex(b.token), trip.tokenHash)) return send(res, 403, { error: 'Invalid token' });
 
+      if (m[2] === 'heartbeat') {
+        if (trip.status === 'ended') return send(res, 409, { error: 'Trip ended' });
+        trip.lastSeen = Date.now();
+        return send(res, 200, { ok: true, status: trip.status });
+      }
       if (m[2] === 'location') {
         if (trip.status === 'ended') return send(res, 409, { error: 'Trip ended' });
         if (!isLat(b.lat) || !isLng(b.lng)) return send(res, 400, { error: 'Invalid location' });
@@ -704,6 +759,7 @@ async function handleApi(req, res, url) {
         trip.positions.push(pos);
         if (trip.positions.length > 500) trip.positions.shift();
         trip.lastUpdate = pos.t;
+        trip.lastSeen = pos.t;
         trip.lastPos = pos;
         if (pos.t - (trip.persistedAt || 0) > 15000) saveTrip(trip);
         return send(res, 200, { ok: true, status: trip.status });
@@ -715,7 +771,8 @@ async function handleApi(req, res, url) {
         trip.lastUpdate = Date.now();
         saveTrip(trip);
         logEvent('sos', trip.userId, null, { reason: trip.sos.reason.startsWith('auto') ? 'auto' : 'manual' });
-        return send(res, 200, { ok: true, status: trip.status });
+        if (!trip.notified) { trip.notified = true; notifyCircle(trip, 'sos').catch(() => {}); }
+        return send(res, 200, { ok: true, status: trip.status, circleNotified: true });
       }
       if (m[2] === 'end') {
         trip.status = 'ended';
@@ -798,4 +855,4 @@ function start() {
 
 if (require.main === module) start();
 
-module.exports = { server, db, auth, start };
+module.exports = { server, db, auth, start, sweepTrips, setSmsSender: (f) => { sendAlertSms = f; }, trips };

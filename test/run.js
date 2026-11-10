@@ -737,6 +737,39 @@ function line(lat0, lng0, lat1, lng1, n = 20) {
     assert.strictEqual((await call('GET', '/api/admin/stats', undefined, key)).status, 503, 'admin disabled without a key');
     process.env.ADMIN_KEY = saved;
   });
+  await t('lost contact: server raises SOS and texts the safety circle by itself', async () => {
+    const srv = require('../server');
+    const sent = [];
+    srv.setSmsSender(async (phone, msg) => { sent.push({ phone, msg }); });
+    const u = await loginAs('9822200011', 'Meera');
+    await call('POST', '/api/contacts', { name: 'Dad', phone: '9822200022' }, u.headers);
+    const route = [[18.5286, 73.8743], [18.55, 73.89]];
+    const tr = await call('POST', '/api/trips', { from: 'A', to: 'B', route }, u.headers);
+    const id = tr.json.id, token = tr.json.token;
+    assert.strictEqual((await call('POST', `/api/trips/${id}/heartbeat`, { token: 'wrong' })).status, 403);
+    assert.strictEqual((await call('POST', `/api/trips/${id}/heartbeat`, { token })).status, 200);
+    assert.deepStrictEqual(await srv.sweepTrips(Date.now() + 60e3), [], 'one quiet minute is fine');
+    const fired = await srv.sweepTrips(Date.now() + 20 * 60e3);
+    assert(fired.includes(id), 'trip flagged after long silence');
+    assert.strictEqual(sent.length, 1);
+    assert.strictEqual(sent[0].phone, '9822200022');
+    assert(/lost contact/.test(sent[0].msg) && sent[0].msg.includes(id));
+    assert.deepStrictEqual(await srv.sweepTrips(Date.now() + 40 * 60e3), [], 'only alerts once');
+    assert.strictEqual(sent.length, 1);
+    const view = (await call('GET', `/api/trips/${id}`)).json;
+    assert.strictEqual(view.status, 'sos');
+    assert(/lost contact/.test(view.sos.reason));
+    assert(srv.db.count('alerts', (a) => a.tripId === id) === 1);
+    // an ended trip never alerts; a manual SOS texts the circle too
+    const t2 = await call('POST', '/api/trips', { from: 'A', to: 'B', route }, u.headers);
+    await call('POST', `/api/trips/${t2.json.id}/end`, { token: t2.json.token });
+    assert.deepStrictEqual(await srv.sweepTrips(Date.now() + 99 * 60e3), []);
+    const t3 = await call('POST', '/api/trips', { from: 'A', to: 'B', route }, u.headers);
+    await call('POST', `/api/trips/${t3.json.id}/sos`, { token: t3.json.token, reason: 'manual' });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(sent.length, 2);
+    srv.setSmsSender(require('../lib/auth').twilioSend);
+  });
   await t('health shows database engine and phone-code mode', async () => {
     const h = (await call('GET', '/api/health')).json;
     assert.strictEqual(h.database, 'memory');

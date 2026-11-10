@@ -521,6 +521,7 @@
     updateGoogleLink();
     renderVehicles();
     renderCpTrip();
+    saveSession();
   }
 
   // ---------------------------------------------------- Google Maps deep link
@@ -540,6 +541,16 @@
   }
 
   // ------------------------------------------------- help points (Overpass)
+  // small badge icons (inline SVG, no image downloads): colour + shape make each type recognisable on the map
+  const svgBadge = (bg, glyph) => `<svg viewBox="0 0 24 24" width="100%" height="100%" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="${bg}"/>${glyph}</svg>`;
+  const ICONS = {
+    police: svgBadge('#1d4ed8', '<path d="M12 4.5l5.5 2v4.6c0 3.4-2.3 6.2-5.5 7.4-3.2-1.2-5.5-4-5.5-7.4V6.5z" fill="#fff"/><path d="M12 8l1 2.1 2.3.3-1.7 1.6.4 2.3-2-1.1-2 1.1.4-2.3-1.7-1.6 2.3-.3z" fill="#1d4ed8"/>'),
+    hospital: svgBadge('#dc2626', '<rect x="10.2" y="5.5" width="3.6" height="13" rx=".8" fill="#fff"/><rect x="5.5" y="10.2" width="13" height="3.6" rx=".8" fill="#fff"/>'),
+    clinic: svgBadge('#e11d74', '<rect x="10.2" y="5.5" width="3.6" height="13" rx=".8" fill="#fff"/><rect x="5.5" y="10.2" width="13" height="3.6" rx=".8" fill="#fff"/>'),
+    pharmacy: svgBadge('#059669', '<g transform="rotate(-45 12 12)"><rect x="5" y="8.6" width="14" height="6.8" rx="3.4" fill="#fff"/><path d="M12 8.6h3.6a3.4 3.4 0 010 6.8H12z" fill="#a7f3d0"/></g>'),
+    fuel: svgBadge('#ea580c', '<rect x="7" y="5.5" width="6.6" height="13" rx="1.2" fill="#fff"/><rect x="8.3" y="7" width="4" height="3.2" fill="#ea580c"/><path d="M14.4 9l2.6 2v5a1 1 0 002 0v-6l-2.2-2.2" fill="none" stroke="#fff" stroke-width="1.4"/>'),
+    convenience: svgBadge('#7c3aed', '<path d="M6.5 9h11l-.9 9.2H7.4z" fill="#fff"/><path d="M9.3 9V8a2.7 2.7 0 015.4 0v1" fill="none" stroke="#fff" stroke-width="1.5"/>'),
+  };
   const HELP_TYPES = {
     police: { icon: '🚓', label: 'Police station', plural: 'police stations' },
     hospital: { icon: '🏥', label: 'Hospital', plural: 'hospitals' },
@@ -548,6 +559,7 @@
     fuel: { icon: '⛽', label: 'Fuel station', plural: 'fuel stations' },
     convenience: { icon: '🏪', label: 'Shop', plural: 'shops' },
   };
+  Object.keys(HELP_TYPES).forEach((k) => { HELP_TYPES[k].svg = ICONS[k]; });
   const HELP_RADIUS_M = 250;
 
   async function fetchHelpPoints(routes) {
@@ -564,9 +576,9 @@
     } catch (_) { /* try directly from the browser */ }
     const box = `${south.toFixed(5)},${west.toFixed(5)},${north.toFixed(5)},${east.toFixed(5)}`;
     const query =
-      `[out:json][timeout:20];(node["amenity"~"^(police|hospital|clinic|pharmacy|fuel)$"](${box});` +
-      `node["shop"="convenience"](${box}););out body 500;`;
-    for (const url of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']) {
+      `[out:json][timeout:20];(nwr["amenity"~"^(police|hospital|clinic|pharmacy|fuel)$"](${box});` +
+      `nwr["shop"="convenience"](${box}););out center tags 600;`;
+    for (const url of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter']) {
       try {
         const data = await fetchJson(
           url,
@@ -574,10 +586,11 @@
           20000
         );
         return (data.elements || [])
-          .filter((el) => typeof el.lat === 'number' && typeof el.lon === 'number' && el.tags)
-          .map((el) => {
+.map((el) => ({ el, lat: typeof el.lat === 'number' ? el.lat : el.center && el.center.lat, lon: typeof el.lon === 'number' ? el.lon : el.center && el.center.lon }))
+          .filter((x) => typeof x.lat === 'number' && typeof x.lon === 'number' && x.el.tags)
+          .map(({ el, lat, lon }) => {
             const type = el.tags.amenity || (el.tags.shop === 'convenience' ? 'convenience' : null);
-            return HELP_TYPES[type] ? { lat: el.lat, lng: el.lon, type, name: String(el.tags.name || '').slice(0, 80) } : null;
+            return HELP_TYPES[type] ? { lat, lng: lon, type, name: String(el.tags.name || '').slice(0, 80) } : null;
           })
           .filter(Boolean);
       } catch (_) { /* next server */ }
@@ -593,7 +606,21 @@
     const card = $('help-card');
     if (helpLayer) helpLayer.clearLayers();
     const route = state.routes[state.selected];
-    if (!route || route.helpPoints === undefined) { card.hidden = true; return; }
+    if (!route) { card.hidden = true; return; }
+    if (route.helpPoints === undefined) {
+      if (!state.helpDone) { card.hidden = true; return; }
+      card.hidden = false;
+      $('help-summary').innerHTML = 'Could not load police stations and pharmacies right now (the free map data server is busy). <button type="button" class="link-button" id="help-retry">Try again</button>';
+      $('help-list').innerHTML = '';
+      const lg = $('help-legend'); if (lg) lg.innerHTML = '';
+      $('help-retry').addEventListener('click', async () => {
+        $('help-summary').textContent = 'Loading help points…';
+        const h = await fetchHelpPoints(state.rawRoutes).catch(() => null);
+        if (h) { applyHelp(h); try { await scoreRoutes(); } catch (_) {} recolor(); styleLayers(); renderCards(); }
+        renderHelp();
+      });
+      return;
+    }
     const near = helpNear(route);
     card.hidden = false;
     const counts = {};
@@ -606,22 +633,40 @@
     ul.innerHTML = '';
     near.slice(0, 6).forEach((p) => {
       const li = document.createElement('li');
-      li.textContent = `${HELP_TYPES[p.type].icon} ${p.name || HELP_TYPES[p.type].label}`;
+      li.innerHTML = `<i class="lg-ic">${HELP_TYPES[p.type].svg}</i>`;
+      li.append(document.createTextNode(' ' + (p.name || HELP_TYPES[p.type].label)));
       ul.append(li);
     });
     if (helpLayer && map) {
-      near.forEach((p) => {
-        const icon = L.divIcon({
-          className: '',
-          html: `<div class="help-pin">${HELP_TYPES[p.type].icon}</div>`,
-          iconSize: [28, 28],
-          iconAnchor: [14, 14],
+      // symbols appear all along every route; the ones on the chosen route are brighter and larger
+      const onSel = new Set(near.map((p) => p.lat + ',' + p.lng + p.type));
+      const seen = new Set();
+      state.routes.forEach((r) => {
+        helpNear(r).forEach((p) => {
+          const k = p.lat + ',' + p.lng + p.type;
+          if (seen.has(k)) return;
+          seen.add(k);
+          const sel = onSel.has(k);
+          const icon = L.divIcon({
+            className: '',
+            html: `<div class="help-pin ${sel ? 'sel' : 'dim'} t-${p.type}">${HELP_TYPES[p.type].svg}</div>`,
+            iconSize: sel ? [30, 30] : [22, 22],
+            iconAnchor: sel ? [15, 15] : [11, 11],
+          });
+          L.marker([p.lat, p.lng], { icon, keyboard: false, zIndexOffset: sel ? 500 : 0 })
+            .bindTooltip(`${HELP_TYPES[p.type].label}${p.name ? ': ' + p.name : ''}`)
+            .addTo(helpLayer);
         });
-        L.marker([p.lat, p.lng], { icon, keyboard: false })
-          .bindTooltip(p.name || HELP_TYPES[p.type].label)
-          .addTo(helpLayer);
       });
     }
+    renderHelpLegend(near);
+  }
+
+  function renderHelpLegend(near) {
+    let lg = $('help-legend');
+    if (!lg) { lg = document.createElement('div'); lg.id = 'help-legend'; lg.className = 'help-legend'; $('help-card').append(lg); }
+    const types = [...new Set(state.help.map((p) => p.type))];
+    lg.innerHTML = types.map((t) => `<span class="lg-item"><i class="lg-ic">${HELP_TYPES[t].svg}</i>${HELP_TYPES[t].label}</span>`).join('');
   }
 
   // ------------------------------------------------ place suggestions (Uber/Rapido style)
@@ -875,6 +920,7 @@
         state.vehicle = f.id;
         SP.track('ride_selected', { v: f.id });
         renderVehicles();
+        saveSession();
       });
       list.append(b);
     });
@@ -1032,6 +1078,7 @@
       else setStatus('');
       btn.disabled = false;
       loadReports();
+      saveSession();
       if (helpPromise) refineWithHelp(run, key, helpPromise);
       else { setBusy(false); loadInsight(); }
     } catch (e) {
@@ -1338,6 +1385,7 @@
     });
     ['ride', 'carpool', 'circle'].forEach((n) => { $('pane-' + n).hidden = n !== name; });
     if (name === 'carpool') { renderCpTrip(); loadMine(); }
+    saveSession();
     if (name === 'circle') loadContacts();
   }
 
@@ -1375,19 +1423,105 @@
       setTripUi(true, 'Only people you send the link to can follow this. Location is shared only while the journey is active.', 'Live');
       renderShareTargets();
       showCalm();
-      if (navigator.geolocation && !state.sim) {
-        state.trip.watchId = navigator.geolocation.watchPosition(
-          (p) => onPosition(p.coords.latitude, p.coords.longitude, false),
-          () => setStatus('Location is off, so live tracking is paused. Allow location access, or use the demo tools.', 'warn'),
-          { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
-        );
-      }
+      beginWatching();
+      saveSession();
       return true;
     } catch (e) {
       setStatus('Could not start the journey: ' + e.message, 'error');
       return false;
     }
   }
+
+  // keeps the phone checking in with the server; if it ever goes silent the server alerts the safety circle itself
+  let hbTimer = null, wakeLock = null;
+  function beginWatching() {
+    const trip = state.trip;
+    if (!trip || !trip.active) return;
+    if (navigator.geolocation && !state.sim && trip.watchId === null) {
+      trip.watchId = navigator.geolocation.watchPosition(
+        (p) => onPosition(p.coords.latitude, p.coords.longitude, false),
+        () => setStatus('Location is off, so live tracking is paused. Allow location access, or use the demo tools.', 'warn'),
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
+      );
+    }
+    const beat = () => { if (state.trip && state.trip.active) postJson(`/api/trips/${state.trip.id}/heartbeat`, { token: state.trip.token }).catch(() => {}); };
+    beat();
+    clearInterval(hbTimer);
+    hbTimer = setInterval(beat, 45000);
+    holdScreenAwake();
+  }
+  async function holdScreenAwake() {
+    try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (_) { wakeLock = null; }
+  }
+  function stopWatching() {
+    clearInterval(hbTimer); hbTimer = null;
+    try { if (wakeLock) wakeLock.release(); } catch (_) {}
+    wakeLock = null;
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.trip && state.trip.active) { holdScreenAwake(); postJson(`/api/trips/${state.trip.id}/heartbeat`, { token: state.trip.token }).catch(() => {}); }
+  });
+
+  // ------------------------------------------- remember my screen (profile -> back to app)
+  const SESS_KEY = 'safepath.session';
+  const TRIP_KEY = 'safepath.trip';
+  let restoring = false;
+  function saveSession() {
+    if (restoring) return;
+    try {
+      const snap = {
+        start: $('start').value, end: $('destination').value, mode: $('mode').value, time: $('travel-time').value,
+        fixed: state.fixed, selected: state.selected, picked: state.userPicked,
+        vehicle: state.vehicle || '', hasResults: Boolean(state.routes && state.routes.length && state.meta && !state.meta.demo),
+        tab: (document.querySelector('.tab.active') || {}).dataset ? document.querySelector('.tab.active').dataset.tab : 'ride',
+        at: Date.now(),
+      };
+      sessionStorage.setItem(SESS_KEY, JSON.stringify(snap));
+      const t = state.trip;
+      if (t && t.active) {
+        localStorage.setItem(TRIP_KEY, JSON.stringify({ id: t.id, token: t.token, route: t.route ? decimate(t.route, 300) : null, armed: t.armed, calm: !$('calm').hidden, u: SP.user ? SP.user.id : null }));
+      } else localStorage.removeItem(TRIP_KEY);
+    } catch (_) { /* storage blocked: the app still works, it just will not remember */ }
+  }
+  async function restoreSession() {
+    let snap = null, saved = null;
+    try { snap = JSON.parse(sessionStorage.getItem(SESS_KEY) || 'null'); saved = JSON.parse(localStorage.getItem(TRIP_KEY) || 'null'); } catch (_) {}
+    restoring = true;
+    try {
+      // a journey that is still running comes back exactly as it was
+      if (saved && saved.id && saved.token) {
+        let live = false;
+        try { const tr = await SP.api('GET', `/api/trips/${saved.id}`); live = tr.status === 'active' || tr.status === 'sos'; } catch (_) { live = false; }
+        if (live) {
+          state.trip = { id: saved.id, token: saved.token, active: true, watchId: null, lastPost: 0, route: saved.route, armed: Boolean(saved.armed) };
+          $('share-link').value = trackUrl(saved.id);
+          $('trip-panel').hidden = false;
+          setTripUi(true, 'Only people you send the link to can follow this. Location is shared only while the journey is active.', 'Live');
+          renderShareTargets();
+          if (saved.calm) showCalm();
+          beginWatching();
+        } else { try { localStorage.removeItem(TRIP_KEY); } catch (_) {} }
+      }
+      if (!snap) return;
+      if (snap.start) $('start').value = snap.start;
+      if (snap.end) $('destination').value = snap.end;
+      if (snap.time) $('travel-time').value = snap.time;
+      if (snap.mode) { const seg = document.querySelector(`.seg[data-mode="${snap.mode}"]`); if (seg) seg.click(); }
+      state.fixed = snap.fixed && typeof snap.fixed === 'object' ? { start: snap.fixed.start || null, end: snap.fixed.end || null } : state.fixed;
+      if (snap.tab && snap.tab !== 'ride') showTab(snap.tab);
+      if (snap.hasResults && snap.start && snap.end) {
+        restoring = false;
+        await findRoutes(null, {});
+        restoring = true;
+        if (state.routes && state.routes.length) {
+          if (snap.vehicle && state.vehicle !== snap.vehicle) { state.vehicle = snap.vehicle; renderVehicles(); }
+          if (Number.isInteger(snap.selected) && snap.selected < state.routes.length && snap.selected !== state.selected) selectRoute(snap.selected, Boolean(snap.picked));
+        }
+      }
+    } finally { restoring = false; saveSession(); }
+  }
+  window.addEventListener('pagehide', saveSession);
+  window.addEventListener('beforeunload', saveSession);
 
   function setUserMarker(lat, lng) {
     if (!map) return;
@@ -1454,6 +1588,8 @@
     stopSim();
     if (trip.watchId !== null && navigator.geolocation) navigator.geolocation.clearWatch(trip.watchId);
     trip.active = false;
+    stopWatching();
+    saveSession();
     hideDeviationAlert(0);
     try { await postJson(`/api/trips/${trip.id}/end`, { token: trip.token }); } catch (_) {}
     setTripUi(false, "Journey ended. Glad you arrived. Sharing has stopped. It is saved in your profile.", 'Ended');
@@ -1717,6 +1853,8 @@
     renderCpTrip();
     if (location.hash === '#circle') showTab('circle');
     SP.track('app_open');
+    ['start', 'destination', 'travel-time'].forEach((id) => $(id).addEventListener('change', saveSession));
+    SP.ready.then(() => restoreSession()).catch(() => restoreSession());
   }
 
   init();

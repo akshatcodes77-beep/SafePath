@@ -18,6 +18,9 @@ Built for CoNSTruct 2.0 (team PAN MAN). Zero npm dependencies: `npm start` is al
 | Carpool | Auto and cab rides only. Matches same direction, both ends within 800 m of the route, leaving within 45 min, free seat. Women-only rides for members who self-declare. |
 | Journey mode | Starting a trip opens a calm "Relax, we are here" screen (breathing animation, live-share status, SOS). Route watch only arms once you are actually on your route, so no false alarms. Finished trips are saved to your profile with distance and history. |
 | Safety circle | Contacts saved in the database. "Share live" starts a private trip link and opens WhatsApp / SMS pre-filled. |
+| Lost-contact SOS | While a journey is live the phone checks in every 45 s (and sends its location). If the server hears nothing for `LOST_CONTACT_MIN` minutes (default 8) it raises an **SOS by itself** and texts everyone in the safety circle with the last known location (real SMS needs Twilio; without it the alert is recorded and shown on the live link). A manual SOS texts the circle too. Alerts fire once per trip; after a server restart trips get a grace period. |
+| Remembers your screen | Going to Profile and back (or reloading) restores your places, ranked routes, chosen route, vehicle, tab and any live journey. Ending the trip clears it. |
+| Help-point symbols | Police, hospital / clinic, pharmacy, fuel and shop badges are drawn all along every route (brighter on the chosen one), with a legend. Data: OpenStreetMap. |
 | Speed | Both places searched at once; routes and detours requested in parallel; **routes and prices appear first**, police / pharmacy scoring refines in the background; results cached 10 min (changing only the time is instant). |
 
 ## Run it
@@ -39,6 +42,8 @@ On Replit press Run. After changing code: Stop, Run.
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM` (or `TWILIO_MESSAGING_SERVICE_SID`) | send real SMS codes | optional |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET` | Cloudflare captcha | optional |
 | `ANTHROPIC_API_KEY` | AI advice text (otherwise rule-based) | optional |
+| `LOST_CONTACT_MIN` | minutes of silence before the server auto-raises SOS (default 8) | optional |
+| `PUBLIC_URL` | your site address, e.g. `https://safepath.yourname.replit.app` (used in alert texts) | recommended |
 | `OTP_MODE=demo` | force demo codes even if Twilio keys exist | optional |
 
 Without Twilio keys the app runs in **demo mode**: the login code is shown on screen, labelled "Demo mode", and the nav bar shows a "Demo mode" pill. This is for judges and testing. It is never presented as real SMS.
@@ -87,6 +92,7 @@ VERIFY CODE
 Phone numbers: exactly 10 digits starting 6-9 (the input strips everything else and understands pasted `+91 98765 43210`); validated again on the server.
 
 ## Honest limits
+- Lost-contact alerts: a website cannot run when a phone is locked or offline, so the app keeps the screen awake and checks in; if the phone dies or loses signal for the full threshold, the server alerts. It cannot tell a dead battery from danger, so a false alarm is possible. Texts need Twilio.
 
 * Fares are estimates from a formula. SafePath does not dispatch drivers or take payments.
 * Carpool is member-to-member matching; women-only is self-declared. Meet in public places.

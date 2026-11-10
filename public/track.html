@@ -130,8 +130,10 @@
                 chip.textContent = 'SOS';
                 banner.hidden = false;
                 banner.className = 'track-banner danger';
-                banner.textContent = 'SOS sent ' + ago(Date.now() + offset - data.sos.t) +
-                    '. Call them now. If you cannot reach them, call 112.';
+                banner.textContent = (/lost contact/.test(data.sos.reason || '')
+                    ? 'We lost contact with her phone ' + ago(Date.now() + offset - data.sos.t) + ' (automatic alert). Last known location is shown. '
+                    : 'SOS sent ' + ago(Date.now() + offset - data.sos.t) + '. ') +
+                    'Call them now. If you cannot reach them, call 112.';
                 if (hasMap && data.sos.lat !== null && !sosMarker) {
                     sosMarker = L.circleMarker([data.sos.lat, data.sos.lng], { radius: 12, color: '#fff', weight: 3, fillColor: '#ef4444', fillOpacity: 1 })
                         .addTo(map).bindTooltip('SOS location');

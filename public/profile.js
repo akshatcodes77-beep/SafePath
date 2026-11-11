@@ -71,6 +71,24 @@
       countUp($('s-km'), Math.round(s.km));
       if (s.km && s.km < 10) setTimeout(() => { $('s-km').textContent = s.km.toFixed(1); }, 800);
     }).catch(() => {});
+    SP.api('GET', '/api/me/alerts').then((d) => {
+      const ul = $('p-alerts');
+      if (!d.alerts.length) return;
+      ul.textContent = '';
+      const NAME = { lost: 'Lost contact (automatic)', sos: 'SOS', arrived: 'Arrived safely' };
+      d.alerts.forEach((a) => {
+        const li = document.createElement('li');
+        li.className = 'trip-item';
+        const top = document.createElement('div'); top.className = 'trip-top';
+        const t = document.createElement('strong'); t.textContent = NAME[a.reason] || a.reason;
+        const c = document.createElement('span'); c.className = 'chip ' + (a.reason === 'arrived' ? 'you' : 'women');
+        c.textContent = a.contacts.length ? a.contacts.map((x) => x.name + (x.status === 'sms_sent' ? ' ✓ texted' : x.status === 'sms_failed' ? ' ✗ failed' : ' · logged')).join(', ') : 'No contacts in circle';
+        top.append(t, c);
+        const sub = document.createElement('div'); sub.className = 'muted small';
+        sub.textContent = new Date(a.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' · ' + a.message;
+        li.append(top, sub); ul.append(li);
+      });
+    }).catch(() => {});
     SP.api('GET', '/api/me/trips').then((d) => renderTrips(d.trips)).catch(() => {});
 
     $('p-form').addEventListener('submit', async (e) => {

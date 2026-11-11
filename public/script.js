@@ -136,6 +136,7 @@
     markers: [],
     help: [], // help points (police, pharmacies, ...) near the routes
     meta: null, // {from, to, mode, hour, demo}
+    follow: true,
     trip: null, // {id, token, active, watchId, lastPost}
     enter: false, // true while the first results animate in
     run: 0, // increases with every search, so slow answers from an older search are ignored
@@ -180,6 +181,12 @@
     });
     reportLayer = L.layerGroup().addTo(map);
     helpLayer = L.layerGroup().addTo(map);
+    // dragging the map pauses auto-follow; the button turns it back on
+    const rc = document.createElement('button');
+    rc.type = 'button'; rc.className = 'small-button recenter'; rc.textContent = '◎ Follow me'; rc.hidden = true;
+    $('map').append(rc);
+    rc.addEventListener('click', () => { state.follow = true; rc.hidden = true; if (state.lastPos) map.panTo([state.lastPos.lat, state.lastPos.lng]); });
+    map.on('dragstart', () => { if (state.trip && state.trip.active) { state.follow = false; rc.hidden = false; } });
     // The map sits in a sticky, flexible container: make sure Leaflet knows its real size.
     setTimeout(() => map.invalidateSize(), 300);
     window.addEventListener('load', () => map.invalidateSize());
@@ -1390,7 +1397,20 @@
   }
 
   // ------------------------------------------------------------- live trip
-  function trackUrl(id) { return `${location.origin}/track.html?id=${id}`; }
+  const isLocalHost = () => /^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(location.hostname);
+  function trackUrl(id) {
+    const pub = SP.config && SP.config.publicUrl;
+    return `${pub || location.origin}/track.html?id=${id}`;
+  }
+  function warnIfLocal() {
+    const pub = SP.config && SP.config.publicUrl;
+    let w = $('local-warn');
+    const bad = !pub && isLocalHost();
+    if (!bad) { if (w) w.hidden = true; return; }
+    if (!w) { w = document.createElement('p'); w.id = 'local-warn'; w.className = 'local-warn'; $('share-link').closest('.share-row').before(w); }
+    w.hidden = false;
+    w.textContent = 'Heads up: this link says localhost, which only works on this computer. Publish the site (and set PUBLIC_URL) so your family can open it on their phones.';
+  }
 
   function setTripUi(active, text, badge) {
     $('trip-start').hidden = active;
@@ -1407,7 +1427,7 @@
     if (!standalone && !r) return false;
     if (!(await SP.requireLogin('Log in so only you can start a live link, and your contacts can follow it.'))) return false;
     const vehicle = !standalone && state.meta && state.meta.mode === 'drive'
-      ? { type: state.vehicle || '', number: $('veh-number').value, driver: $('veh-driver').value }
+      ? { type: state.vehicle || '', number: $('veh-number').value, driver: $('veh-driver').value, rideLink: $('veh-link').value.trim() }
       : undefined;
     try {
       const out = await postJson('/api/trips', {
@@ -1417,8 +1437,10 @@
         vehicle,
       });
       // the trip remembers its own route, so planning other journeys never disturbs a live one
+      state.follow = true;
       state.trip = { id: out.id, token: out.token, active: true, watchId: null, lastPost: 0, route: standalone ? null : r.coords, armed: false };
       $('share-link').value = trackUrl(out.id);
+      warnIfLocal();
       $('trip-panel').hidden = false;
       setTripUi(true, 'Only people you send the link to can follow this. Location is shared only while the journey is active.', 'Live');
       renderShareTargets();
@@ -1436,7 +1458,7 @@
   let hbTimer = null, wakeLock = null;
   function beginWatching() {
     const trip = state.trip;
-    if (!trip || !trip.active) return;
+    if (!trip || !trip.active || trip.silenced) return;
     if (navigator.geolocation && !state.sim && trip.watchId === null) {
       trip.watchId = navigator.geolocation.watchPosition(
         (p) => onPosition(p.coords.latitude, p.coords.longitude, false),
@@ -1453,13 +1475,25 @@
   async function holdScreenAwake() {
     try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (_) { wakeLock = null; }
   }
+  // demo: behave exactly like a phone that died or lost signal (no more location or check-ins)
+  function simulatePhoneOff() {
+    const t = state.trip;
+    if (!t || !t.active) { setStatus('Start a journey first, then simulate the phone switching off.', 'warn'); return; }
+    stopSim();
+    if (t.watchId !== null && navigator.geolocation) navigator.geolocation.clearWatch(t.watchId);
+    t.watchId = null;
+    t.silenced = true;
+    stopWatching();
+    hideCalm();
+    setStatus('Phone "switched off": no more location or check-ins are sent. Watch the live link: the server will raise the SOS itself after the lost-contact time (about 1 to 8 minutes depending on LOST_CONTACT_MIN). Do not reload this page.', 'warn');
+  }
   function stopWatching() {
     clearInterval(hbTimer); hbTimer = null;
     try { if (wakeLock) wakeLock.release(); } catch (_) {}
     wakeLock = null;
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.trip && state.trip.active) { holdScreenAwake(); postJson(`/api/trips/${state.trip.id}/heartbeat`, { token: state.trip.token }).catch(() => {}); }
+    if (document.visibilityState === 'visible' && state.trip && state.trip.active && !state.trip.silenced) { holdScreenAwake(); postJson(`/api/trips/${state.trip.id}/heartbeat`, { token: state.trip.token }).catch(() => {}); }
   });
 
   // ------------------------------------------- remember my screen (profile -> back to app)
@@ -1537,12 +1571,29 @@
     state.lastPos = { lat, lng, t: Date.now() };
     setUserMarker(lat, lng);
     const trip = state.trip;
+    if (trip && trip.active && state.follow && map) map.panTo([lat, lng], { animate: true, duration: 1 });
+    checkArrival(lat, lng);
     if (!trip || !trip.active) return;
     if (Date.now() - trip.lastPost > 2500) {
       trip.lastPost = Date.now();
       postJson(`/api/trips/${trip.id}/location`, { token: trip.token, lat, lng }).catch(() => {});
     }
     checkDeviation(lat, lng);
+  }
+
+  // "You've arrived": within ~100 m of the destination on two readings in a row, ask (never end silently)
+  function checkArrival(lat, lng) {
+    const t = state.trip;
+    if (!t || !t.active || !t.route || !t.route.length || t.arriveDismissed || t.silenced) return;
+    const end = t.route[t.route.length - 1];
+    if (haversine([lat, lng], end) <= 100) {
+      t.nearEnd = (t.nearEnd || 0) + 1;
+      if (t.nearEnd >= 2 && $('arrive-prompt').hidden) {
+        $('arrive-prompt').hidden = false;
+        hideCalm();
+        if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+      }
+    } else t.nearEnd = 0;
   }
 
   function checkDeviation(lat, lng) {
@@ -1595,6 +1646,7 @@
     setTripUi(false, "Journey ended. Glad you arrived. Sharing has stopped. It is saved in your profile.", 'Ended');
     renderShareTargets();
     hideCalm();
+    $('arrive-prompt').hidden = true;
     SP.toast('Trip completed and saved to your profile');
   }
 
@@ -1635,7 +1687,36 @@
   }
 
   let lastSosMessage = '';
+  // loud two-tone siren (Web Audio) with a flashing screen, until the person stops it
+  let sirenCtx = null, sirenTimer = null;
+  function startSiren() {
+    $('siren').hidden = false;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      sirenCtx = sirenCtx || new AC();
+      if (sirenCtx.state === 'suspended') sirenCtx.resume();
+      const osc = sirenCtx.createOscillator();
+      const gain = sirenCtx.createGain();
+      osc.type = 'square';
+      gain.gain.value = 0.25;
+      osc.connect(gain); gain.connect(sirenCtx.destination);
+      osc.start();
+      let hi = false;
+      const flip = () => { hi = !hi; osc.frequency.setValueAtTime(hi ? 960 : 640, sirenCtx.currentTime); };
+      flip();
+      sirenTimer = { osc, iv: setInterval(flip, 450) };
+      if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
+    } catch (_) { /* silent fallback: the screen still flashes */ }
+  }
+  function stopSiren() {
+    $('siren').hidden = true;
+    if (sirenTimer) { clearInterval(sirenTimer.iv); try { sirenTimer.osc.stop(); } catch (_) {} sirenTimer = null; }
+    if (navigator.vibrate) navigator.vibrate(0);
+  }
+
   async function triggerSOS(reason) {
+    startSiren();
     hideDeviationAlert(5 * 60 * 1000);
     const pos = state.lastPos || (await quickPosition());
     const trip = state.trip && state.trip.active ? state.trip : null;
@@ -1815,10 +1896,15 @@
     $('sim-deviate').addEventListener('click', () => simulate(true));
     $('sim-stop').addEventListener('click', stopSim);
 
+    $('arrive-end').addEventListener('click', () => { $('arrive-prompt').hidden = true; endTrip(); });
+    $('arrive-keep').addEventListener('click', () => { $('arrive-prompt').hidden = true; if (state.trip) { state.trip.arriveDismissed = true; } });
+    $('siren-stop').addEventListener('click', stopSiren);
+    $('sim-off').addEventListener('click', simulatePhoneOff);
     $('sos-fab').addEventListener('click', () => triggerSOS('manual'));
     $('deviation-sos').addEventListener('click', () => triggerSOS('manual from alert'));
     $('deviation-ok').addEventListener('click', () => hideDeviationAlert(3 * 60 * 1000));
-    $('sos-close').addEventListener('click', () => $('sos-dialog').close());
+    $('sos-close').addEventListener('click', () => { stopSiren(); $('sos-dialog').close(); });
+    $('sos-stop-alarm').addEventListener('click', stopSiren);
     $('sos-copy').addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(lastSosMessage); $('sos-copy').textContent = 'Copied'; } catch (_) {}
       setTimeout(() => ($('sos-copy').textContent = 'Copy message'), 1500);

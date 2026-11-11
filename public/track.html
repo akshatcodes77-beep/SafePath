@@ -23,6 +23,7 @@
             <div id="track-vehicle" class="track-vehicle" hidden></div>
         </div>
         <div id="map" class="track-map"></div>
+        <button type="button" id="track-follow" class="small-button" hidden style="margin:8px 0">◎ Follow her again</button>
         <p class="muted small track-foot">
             This page shows a journey someone chose to share with you. Updates stop when they arrive.
             If you are worried, call them, then call 112.
@@ -78,6 +79,20 @@
             return Math.round(s / 3600) + ' h ago';
         }
 
+        // the dot glides to each new position instead of jumping, and the map follows like a navigation app
+        var following = true, glide = null;
+        function glideTo(to) {
+            var from = marker.getLatLng(); var t0 = performance.now(), dur = 2500;
+            if (glide) cancelAnimationFrame(glide);
+            (function step(now) {
+                var k = Math.min(1, (now - t0) / dur);
+                marker.setLatLng([from.lat + (to[0] - from.lat) * k, from.lng + (to[1] - from.lng) * k]);
+                if (k < 1) glide = requestAnimationFrame(step);
+            })(t0);
+        }
+        document.getElementById('track-follow').addEventListener('click', function () { following = true; this.hidden = true; if (marker) map.panTo(marker.getLatLng()); });
+        if (hasMap) map.on('dragstart', function () { following = false; var b = document.getElementById('track-follow'); if (b) b.hidden = false; });
+
         async function tick() {
             var data;
             try {
@@ -103,6 +118,9 @@
             [names[v.type], v.number && 'Plate ' + v.number, v.driver && 'Driver ' + v.driver].filter(Boolean).forEach(function (t) {
                 var c = document.createElement('span'); c.className = 'badge'; c.textContent = t; vb.appendChild(c);
             });
+            if (v.rideLink && /^https:\/\//.test(v.rideLink)) {
+                var a = document.createElement('a'); a.className = 'badge'; a.href = v.rideLink; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = 'Ride app trip ↗'; vb.appendChild(a);
+            }
             vb.hidden = !vb.childNodes.length;
             var offset = data.serverTime - Date.now();
             var last = data.positions.length ? data.positions[data.positions.length - 1] : null;
@@ -116,8 +134,9 @@
                 else trail.setLatLngs(pts);
                 var ll = pts[pts.length - 1];
                 if (!marker) marker = L.circleMarker(ll, { radius: 9, color: '#fff', weight: 3, fillColor: '#3b82f6', fillOpacity: 1 }).addTo(map);
-                else marker.setLatLng(ll);
+                else glideTo(ll);
                 if (!fitted) { map.setView(ll, 15); fitted = true; }
+                else if (following) map.panTo(ll, { animate: true, duration: 1.5 });
             } else if (hasMap && routeLine && !fitted) {
                 map.fitBounds(routeLine.getBounds(), { padding: [30, 30] }); fitted = true;
             }

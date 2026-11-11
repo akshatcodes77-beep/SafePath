@@ -37,3 +37,9 @@ One-line answer: *"Uber gets you a ride. SafePath gets you home safely, whicheve
 
 ## Replit in plain words
 Replit is an online computer that runs your project 24/7 and gives it a web address. **Files** = your code. **Run** = starts `node start.js`. **Secrets** = private settings (keys) that never go in GitHub. **Publish / Deploy** = gives a permanent https link (use this for judges, the dev preview link sleeps). **Git panel** = saves your code to GitHub. Data on Replit can reset when you republish, so add the two Supabase secrets to keep accounts and trips.
+
+## How to show the "phone switched off" alert live
+1. Secrets: `LOST_CONTACT_MIN=1`, `PUBLIC_URL=<your https link>`. Add Dad in Safety circle. Use a Reserved VM / always-on deployment (a sleeping server cannot run the timer).
+2. Start a trip. Open the live link on a second device.
+3. Demo tools > "Simulate phone switched off" (or really enable airplane mode).
+4. In 1 to 1.5 minutes the live link turns red "We lost contact" and Profile > "Safety alerts sent" shows the text Dad receives. Real SMS needs Twilio keys.

@@ -767,7 +767,27 @@ function line(lat0, lng0, lat1, lng1, n = 20) {
     const t3 = await call('POST', '/api/trips', { from: 'A', to: 'B', route }, u.headers);
     await call('POST', `/api/trips/${t3.json.id}/sos`, { token: t3.json.token, reason: 'manual' });
     await new Promise((r) => setTimeout(r, 50));
-    assert.strictEqual(sent.length, 2);
+    assert.strictEqual(sent.length, 3, 'arrival text for t2 + manual SOS text for t3');
+    // arrival check-in with driver details, and the owner can read the alert log
+    const t4 = await call('POST', '/api/trips', { from: 'A', to: 'Koregaon Park', route, vehicle: { type: 'cab_mini', number: 'mh12 ab 1234', driver: 'Ramesh' } }, u.headers);
+    const before = sent.length;
+    await call('POST', `/api/trips/${t4.json.id}/end`, { token: t4.json.token });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(sent.length, before + 1);
+    assert(/reached safely/.test(sent[sent.length - 1].msg) && sent[sent.length - 1].msg.includes('Koregaon Park'));
+    await call('POST', `/api/trips/${t4.json.id}/end`, { token: t4.json.token });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(sent.length, before + 1, 'arrival text is sent once');
+    const t5 = await call('POST', '/api/trips', { from: 'A', to: 'B', route, vehicle: { type: 'cab_mini', number: 'mh12 ab 1234', driver: 'Ramesh' } }, u.headers);
+    await srv.sweepTrips(Date.now() + 30 * 60e3);
+    assert(/MH12 AB 1234/.test(sent[sent.length - 1].msg) && /Ramesh/.test(sent[sent.length - 1].msg), 'vehicle details are in the alert');
+    const al = (await call('GET', '/api/me/alerts', undefined, u.headers)).json.alerts;
+    assert(al.length >= 3 && al[0].message && Array.isArray(al[0].contacts));
+    assert.strictEqual((await call('GET', '/api/me/alerts')).status, 401);
+    const t6 = await call('POST', '/api/trips', { from: 'A', to: 'B', route, vehicle: { type: 'auto', rideLink: 'https://m.uber.com/ul/?x=1' } }, u.headers);
+    assert.strictEqual((await call('GET', `/api/trips/${t6.json.id}`)).json.vehicle.rideLink, 'https://m.uber.com/ul/?x=1');
+    const t7 = await call('POST', '/api/trips', { from: 'A', to: 'B', route, vehicle: { type: 'auto', rideLink: 'javascript:alert(1)' } }, u.headers);
+    assert.strictEqual((await call('GET', `/api/trips/${t7.json.id}`)).json.vehicle.rideLink, '', 'only https links accepted');
     srv.setSmsSender(require('../lib/auth').twilioSend);
   });
   await t('health shows database engine and phone-code mode', async () => {

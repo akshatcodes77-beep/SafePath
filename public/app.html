@@ -114,6 +114,7 @@
                             <input id="veh-number" type="text" maxlength="14" placeholder="Number plate" autocapitalize="characters" aria-label="Number plate">
                             <input id="veh-driver" type="text" maxlength="40" placeholder="Driver name" aria-label="Driver name">
                         </div>
+                        <input id="veh-link" type="url" maxlength="200" placeholder="Optional: paste the Uber / Ola / Rapido “share trip” link" aria-label="Ride app share link" class="bordered">
                     </div>
                     <div class="button-stack">
                         <button type="button" id="trip-start" class="primary-button">Start safe trip</button>
@@ -138,6 +139,7 @@
                             <button type="button" id="sim-walk" class="small-button">Simulate trip</button>
                             <button type="button" id="sim-deviate" class="small-button">Simulate off-route</button>
                             <button type="button" id="sim-stop" class="small-button">Stop simulation</button>
+                            <button type="button" id="sim-off" class="small-button">Simulate phone switched off</button>
                         </div>
                     </details>
                 </div>
@@ -251,6 +253,10 @@
         </div>
     </main>
 
+    <div id="siren" class="siren" role="alertdialog" aria-label="SOS alarm" hidden>
+        <div class="siren-card"><h2>SOS sent</h2><p>Your safety circle has been alerted. The alarm is on to draw attention.</p>
+            <button type="button" id="siren-stop" class="primary-button">Stop alarm</button></div>
+    </div>
     <button type="button" id="sos-fab" class="sos-fab" aria-label="Send SOS">SOS</button>
 
     <div id="calm" class="calm" hidden role="dialog" aria-label="Journey mode">
@@ -282,6 +288,15 @@
         </div>
     </div>
 
+    <div id="arrive-prompt" class="deviation-alert arrive" hidden role="alertdialog" aria-live="polite">
+        <p><strong>You've arrived 🎉</strong></p>
+        <p class="small">End the trip so your safety circle knows you reached safely.</p>
+        <div class="button-row">
+            <button type="button" id="arrive-end" class="small-button">End trip</button>
+            <button type="button" id="arrive-keep" class="small-button ghost">Not yet</button>
+        </div>
+    </div>
+
     <dialog id="sos-dialog" class="dialog">
         <h3>Get help now</h3>
         <p id="sos-where" class="small muted"></p>
@@ -294,6 +309,7 @@
         <div class="button-row wrap">
             <button type="button" id="sos-share" class="small-button">Share via other apps</button>
             <button type="button" id="sos-copy" class="small-button">Copy message</button>
+            <button type="button" id="sos-stop-alarm" class="small-button">Stop alarm</button>
             <button type="button" id="sos-close" class="small-button ghost">Close</button>
         </div>
     </dialog>

@@ -82,9 +82,16 @@ async function notifyCircle(trip, reason) {
   const contacts = db.find('contacts', (c) => c.userId === trip.userId);
   const who = (user && user.name) || 'Your contact';
   const link = `${PUBLIC_URL()}/track.html?id=${trip.id}`;
+  const v = trip.vehicle || {};
+  const VN = { bike: 'bike', auto: 'auto', cab_mini: 'cab', cab_sedan: 'cab' };
+  const ride = [VN[v.type], v.number && String(v.number).toUpperCase(), v.driver && 'driver ' + v.driver].filter(Boolean).join(', ');
+  const rideTxt = (ride ? ` Ride: ${ride}.` : '') + (v.rideLink ? ` Ride-app trip link: ${v.rideLink}` : '');
+  const mins = Math.max(1, Math.round((Date.now() - (trip.lastUpdate || trip.startedAt)) / 60000));
   const msg = reason === 'lost'
-    ? `SafePath ALERT: we lost contact with ${who} on their journey ${trip.lastPos ? 'about ' + Math.round((Date.now() - trip.lastUpdate) / 60000) + ' min ago' : ''}. Last known location: ${link} . If you cannot reach them, call 112.`
-    : `SafePath SOS: ${who} pressed SOS on their journey. Live location: ${link} . Please call them, or 112.`;
+    ? `SafePath ALERT: we lost contact with ${who} about ${mins} min ago.${rideTxt} Last known location: ${link} . If you cannot reach them, call 112.`
+    : reason === 'arrived'
+      ? `SafePath: ${who} has reached safely${trip.to ? ' (' + trip.to + ')' : ''}. Live sharing has stopped.`
+      : `SafePath SOS: ${who} pressed SOS on their journey.${rideTxt} Live location: ${link} . Please call them, or 112.`;
   const sent = [];
   for (const c of contacts) {
     let status = 'logged';
@@ -384,7 +391,7 @@ async function handleApi(req, res, url) {
   // ---------- accounts ----------
   if (pathname === '/api/me' && method === 'GET') {
     const u = currentUser(req);
-    return send(res, 200, { user: u ? auth.selfUser(u) : null, config: auth.config() });
+    return send(res, 200, { user: u ? auth.selfUser(u) : null, config: { ...auth.config(), publicUrl: PUBLIC_URL() } });
   }
   if (pathname === '/api/me' && method === 'PATCH') {
     const user = requireUser(req);
@@ -420,6 +427,12 @@ async function handleApi(req, res, url) {
         vehicle: (t.vehicle && t.vehicle.type) || '', km: Math.round(routeKm(t.route) * 10) / 10, sos: Boolean(t.sos),
       }));
     return send(res, 200, { trips: list });
+  }
+  if (pathname === '/api/me/alerts' && method === 'GET') {
+    const user = requireUser(req);
+    const list = db.find('alerts', (a) => a.userId === user.id).sort((a, b) => b.at - a.at).slice(0, 10)
+      .map((a) => ({ id: a.id, tripId: a.tripId, reason: a.reason, at: a.at, message: a.message, contacts: a.contacts }));
+    return send(res, 200, { alerts: list });
   }
   if (pathname === '/api/auth/password/login' && method === 'POST') {
     const b = await readJson(req);
@@ -709,7 +722,7 @@ async function handleApi(req, res, url) {
       from: text(b.from, 80),
       to: text(b.to, 80),
       route: cleanCoords(b.route, 400) || [],
-      vehicle: { type: text(v.type, 20), number: text(v.number, 20).toUpperCase(), driver: text(v.driver, 40) },
+      vehicle: { type: text(v.type, 20), number: text(v.number, 20).toUpperCase(), driver: text(v.driver, 40), rideLink: /^https:\/\/[^\s<>"']{4,200}$/.test(String(v.rideLink || '')) ? String(v.rideLink) : '' },
       status: 'active',
       startedAt: Date.now(),
       lastUpdate: null,
@@ -775,10 +788,12 @@ async function handleApi(req, res, url) {
         return send(res, 200, { ok: true, status: trip.status, circleNotified: true });
       }
       if (m[2] === 'end') {
+        const wasLive = trip.status !== 'ended';
         trip.status = 'ended';
         trip.endedAt = Date.now();
         saveTrip(trip);
         logEvent('trip_end', trip.userId, null, {});
+        if (wasLive && !trip.arrivalSent) { trip.arrivalSent = true; notifyCircle(trip, 'arrived').catch(() => {}); }
         return send(res, 200, { ok: true, status: trip.status });
       }
     }

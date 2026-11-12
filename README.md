@@ -25,6 +25,7 @@ Built for CoNSTruct 2.0 (team PAN MAN). Zero npm dependencies: `npm start` is al
 | Live tracking like a maps app | The live link's dot glides to each new position and the map follows it (drag to stop, "Follow her again" to resume). On the rider's screen the map follows her too, with a "Follow me" button. |
 | Arrival detection | Within ~100 m of the destination (two readings), the app asks "You've arrived. End trip?" and one tap ends it and texts the circle. It never ends silently. |
 | Share links | Links use `PUBLIC_URL` (your published address). On localhost the app warns that the link will not open on other phones. Optional field: paste the Uber / Ola / Rapido share-trip link and it goes into the family link and alert texts. |
+| Password at signup | The sign-up form offers an optional password (8+ characters, stored only as a salted scrypt hash). Next time, "Use my password instead" logs in without a code; the phone code always still works. |
 | Remembers your screen | Going to Profile and back (or reloading) restores your places, ranked routes, chosen route, vehicle, tab and any live journey. Ending the trip clears it. |
 | Help-point symbols | Police, hospital / clinic, pharmacy, fuel and shop badges are drawn all along every route (brighter on the chosen one), with a legend. Data: OpenStreetMap. |
 | Speed | Both places searched at once; routes and detours requested in parallel; **routes and prices appear first**, police / pharmacy scoring refines in the background; results cached 10 min (changing only the time is instant). |
@@ -66,6 +67,8 @@ create table if not exists docs (
   primary key (coll, id)
 );
 alter table docs enable row level security;  -- no policies: the public key can read nothing
+grant usage on schema public to service_role;  -- new Supabase projects need this, or the server gets "permission denied"
+grant all on table public.docs to service_role;
 ```
 2. Project Settings > API: copy the **Project URL** and the **service_role** key.
 3. Replit Secrets: `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`. Keep the service key secret: never put it in code or the browser.

@@ -737,6 +737,20 @@ function line(lat0, lng0, lat1, lng1, n = 20) {
     assert.strictEqual((await call('GET', '/api/admin/stats', undefined, key)).status, 503, 'admin disabled without a key');
     process.env.ADMIN_KEY = saved;
   });
+  await t('signup can set a password, and it works for the next login', async () => {
+    const ch = (await call('GET', '/api/auth/challenge')).json;
+    const nonce = solvePow(ch.salt, ch.bits);
+    const rq = await call('POST', '/api/auth/otp/request', { phone: '9833300044', human: { challengeId: ch.id, nonce, elapsed: 5000, website: '' } });
+    const vr = await call('POST', '/api/auth/otp/verify', { phone: '9833300044', code: rq.json.demoCode });
+    const short = await call('POST', '/api/auth/signup', { ticket: vr.json.ticket, name: 'Tara', password: 'short' });
+    assert.strictEqual(short.status, 400, 'short password rejected');
+    const ok = await call('POST', '/api/auth/signup', { ticket: vr.json.ticket, name: 'Tara', password: 'tara-secret-9' });
+    assert.strictEqual(ok.status, 201, 'ticket still valid after the rejected attempt: ' + JSON.stringify(ok.json));
+    const login = await call('POST', '/api/auth/password/login', { phone: '9833300044', password: 'tara-secret-9', human: await authHuman() });
+    assert.strictEqual(login.status, 200, JSON.stringify(login.json));
+    const wrong = await call('POST', '/api/auth/password/login', { phone: '9833300044', password: 'not-the-password', human: await authHuman() });
+    assert.strictEqual(wrong.status, 401);
+  });
   await t('lost contact: server raises SOS and texts the safety circle by itself', async () => {
     const srv = require('../server');
     const sent = [];

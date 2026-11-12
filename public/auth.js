@@ -377,10 +377,12 @@
     err('auth-name-err', '');
     const name = $('auth-name').value.trim();
     if (name.length < 2) { err('auth-name-err', 'Please enter your name.'); return; }
+    const newpw = $('auth-newpass') ? $('auth-newpass').value : '';
+    if (newpw && newpw.length < 8) { err('auth-name-err', 'Use at least 8 characters for your password, or leave it empty.'); return; }
     const btn = $('auth-name-btn');
     btn.disabled = true;
     try {
-      const r = await api('POST', '/api/auth/signup', { ticket, name, isWoman: $('auth-woman').checked });
+      const r = await api('POST', '/api/auth/signup', { ticket, name, isWoman: $('auth-woman').checked, password: newpw || undefined });
       finishLogin(r.user, true);
     } catch (e) {
       err('auth-name-err', e.message);

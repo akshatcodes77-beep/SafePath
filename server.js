@@ -454,8 +454,11 @@ async function handleApi(req, res, url) {
   }
   if (pathname === '/api/auth/signup' && method === 'POST') {
     const b = await readJson(req);
+    const pw = typeof b.password === 'string' ? b.password : '';
+    if (pw && (pw.length < 8 || pw.length > 100)) return send(res, 400, { error: 'Use at least 8 characters for your password, or leave it empty.' });
     const r = auth.signup({ ticket: b.ticket, name: b.name, isWoman: b.isWoman }, ip);
-    logEvent('signup', r.user.id, null, {});
+    if (pw) auth.setPassword(db.get('users', r.user.id), { password: pw });
+    logEvent('signup', r.user.id, null, { password: Boolean(pw) });
     return send(res, 201, { user: r.user }, { 'Set-Cookie': sessionCookie(req, r.token, Math.floor(auth.sessionTtlMs / 1000)) });
   }
   if (pathname === '/api/auth/logout' && method === 'POST') {

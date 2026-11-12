@@ -380,6 +380,8 @@
             <p class="small"><strong>Number verified.</strong> <span id="auth-new-note">Create your account.</span></p>
             <label for="auth-name" class="field-label">Your name</label>
             <input id="auth-name" type="text" maxlength="40" placeholder="First name" autocomplete="given-name" required>
+            <label for="auth-newpass" class="field-label">Create a password <span class="muted">(optional, 8+ characters)</span></label>
+            <input id="auth-newpass" type="password" autocomplete="new-password" maxlength="100" class="bordered" placeholder="So you can log in without a code next time">
             <label class="check"><input type="checkbox" id="auth-woman"> I identify as a woman <span class="muted">(optional; lets you join and offer women-only shared rides)</span></label>
             <p id="auth-name-err" class="field-error" hidden></p>
             <button type="submit" id="auth-name-btn" class="primary-button">Create account</button>
